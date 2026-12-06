@@ -26,5 +26,5 @@
     "26.3"
   ],
   "changelog": "Early Fix 0.1.2 — NeoForge Alpha for the indicated Minecraft version.\n\n- Displays Minecraft JVM heap usage and maximum allocation in the window title.\n- Compiled against the indicated Minecraft/NeoForge version and passed artifact checks.\n- In-game testing is pending for this target. Please report issues with the Minecraft and NeoForge versions and relevant logs.\n\nOriginal developer: Pitan. Additional maintainer: DraconiaLegends.",
-  "test_revision": 4
+  "test_revision": 5
 }
