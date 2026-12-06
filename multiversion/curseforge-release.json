@@ -6,5 +6,6 @@
   "targets": [
     "1.21.1"
   ],
-  "changelog": "Early testing build. Compiled against NeoForge for the indicated Minecraft version. In-game compatibility is not yet verified. Original developer: Pitan. Additional maintainer: DraconiaLegends."
+  "changelog": "Early testing build. Compiled against NeoForge for the indicated Minecraft version. In-game compatibility is not yet verified. Original developer: Pitan. Additional maintainer: DraconiaLegends.",
+  "test_revision": 2
 }
