@@ -1,0 +1,10 @@
+{
+  "dry_run": true,
+  "build_run_id": 47600341862,
+  "mod_version": "0.1.2-early-fix",
+  "release_type": "alpha",
+  "targets": [
+    "1.21.1"
+  ],
+  "changelog": "Early testing build. Compiled against NeoForge for the indicated Minecraft version. In-game compatibility is not yet verified. Original developer: Pitan. Additional maintainer: DraconiaLegends."
+}
