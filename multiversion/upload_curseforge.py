@@ -46,6 +46,8 @@ def main():
             candidates = [x for x in candidates if x.get("gameVersionTypeID") == 75125]
         elif name == "1.21" or name.startswith("1.21."):
             candidates = [x for x in candidates if x.get("gameVersionTypeID") == 77784]
+        elif name.startswith("26."):
+            candidates = [x for x in candidates if x.get("gameVersionTypeID") == 83806]
         ids = {x["id"] for x in candidates}
         if len(ids) != 1:
             print("Matching tags:", [(x["id"], x.get("gameVersionTypeID"), x.get("slug")) for x in versions if x["name"].casefold() == name.casefold()])
