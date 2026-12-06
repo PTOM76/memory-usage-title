@@ -5,7 +5,9 @@ on:
     branches:
       - neoforge-multiversion
     paths:
-      - 'multiversion/**'
+      - 'multiversion/generate.py'
+      - 'multiversion/shared/**'
+      - 'multiversion/tests/**'
       - '.github/workflows/neoforge-multiversion.yml'
   workflow_dispatch:
 
