@@ -1,0 +1,47 @@
+name: CurseForge selected releases
+on:
+  push:
+    branches: [neoforge-multiversion]
+    paths: ['multiversion/curseforge-release.json']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: memory-usage-title-curseforge
+  cancel-in-progress: false
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate source build run
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, urllib.request
+          request=json.load(open("multiversion/curseforge-release.json"))
+          run_id=request["build_run_id"]
+          assert isinstance(run_id,int) and run_id>0
+          url=f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{run_id}"
+          headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"],"Accept":"application/vnd.github+json"}
+          with urllib.request.urlopen(urllib.request.Request(url,headers=headers),timeout=60) as response:
+              run=json.load(response)
+          assert run["head_branch"]=="neoforge-multiversion"
+          assert run["name"]=="NeoForge Early Fix builds"
+          assert run["conclusion"]=="success", "Source build is not successful"
+          with open(os.environ["GITHUB_OUTPUT"],"a") as out:
+              out.write(f"run_id={run_id}\n")
+          PY
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.run_id }}
+          path: release-artifacts
+          pattern: memory-usage-title-neoforge-*
+      - name: Validate and submit selected JARs
+        env:
+          CURSEFORGE_API_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN }}
+        run: python3 multiversion/upload_curseforge.py
