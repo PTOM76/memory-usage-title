@@ -58,14 +58,18 @@ def generate(mc, dest):
 }
 rootProject.name = 'memory-usage-title-neoforge'
 """)
-    plugin = "id 'net.neoforged.gradle.userdev' version '7.0.116'" if old else "id 'net.neoforged.moddev' version '2.0.149'"
+    use_neogradle = old or mc == "1.20.5"
+    plugin = ("id 'net.neoforged.gradle.userdev' version '7.0.116'" if old else
+              "id 'net.neoforged.gradle.userdev' version '7.1.39'" if mc == "1.20.5" else
+              "id 'net.neoforged.moddev' version '2.0.149'")
+    legacy_manifest = "jar { manifest { attributes('MixinConfigs': 'memoryusagetitle-common.mixins.json') } }" if old else ""
     setup = f"""dependencies {{ implementation 'net.neoforged:neoforge:{neo}' }}
 runs {{
     configureEach {{ modSource project.sourceSets.main }}
     client {{ }}
 }}
-jar {{ manifest {{ attributes('MixinConfigs': 'memoryusagetitle-common.mixins.json') }} }}
-""" if old else f"""neoForge {{
+{legacy_manifest}
+""" if use_neogradle else f"""neoForge {{
     version = '{neo}'
     runs {{ client {{ client() }} }}
     mods {{ memoryusagetitle {{ sourceSet(sourceSets.main) }} }}
