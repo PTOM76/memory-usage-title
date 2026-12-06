@@ -42,6 +42,8 @@ def main():
             candidates = [x for x in candidates if x["id"] == 10150]
         elif name == "Client":
             candidates = [x for x in candidates if x["id"] == 9638]
+        elif name.startswith("1.20."):
+            candidates = [x for x in candidates if x.get("gameVersionTypeID") == 75125]
         elif name == "1.21" or name.startswith("1.21."):
             candidates = [x for x in candidates if x.get("gameVersionTypeID") == 77784]
         ids = {x["id"] for x in candidates}
@@ -74,7 +76,9 @@ def main():
             "changelog": request["changelog"],
         }
         prepared.append((jar, metadata))
+        print(f"Version IDs: {metadata['gameVersions']}")
         print(f"Validated {jar.name}; {release}; manual release={release != 'alpha'}")
+    print(f"Preflight passed for {len(prepared)} JARs.")
     if dry:
         print(f"DRY RUN: validated {len(prepared)} selected file(s); no upload performed.")
         return
