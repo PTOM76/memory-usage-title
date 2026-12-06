@@ -34,9 +34,19 @@ def main():
         raise SystemExit("CURSEFORGE_API_TOKEN is missing or inaccessible")
     headers = {"X-Api-Token": token, "User-Agent": "MemoryUsageTitle-CI"}
     versions = get_json(BASE + "/api/game/versions", headers)
+    # Version labels are not globally unique. Restrict known categories by ID.
+    # Leave unknown ambiguous categories blocked until explicitly verified.
     def version_id(name):
-        ids = {x["id"] for x in versions if x["name"].casefold() == name.casefold()}
+        candidates = [x for x in versions if x["name"].casefold() == name.casefold()]
+        if name == "NeoForge":
+            candidates = [x for x in candidates if x["id"] == 10150]
+        elif name == "Client":
+            candidates = [x for x in candidates if x["id"] == 9638]
+        elif name == "1.21" or name.startswith("1.21."):
+            candidates = [x for x in candidates if x.get("gameVersionTypeID") == 77784]
+        ids = {x["id"] for x in candidates}
         if len(ids) != 1:
+            print("Matching tags:", [(x["id"], x.get("gameVersionTypeID"), x.get("slug")) for x in versions if x["name"].casefold() == name.casefold()])
             raise SystemExit(f"Cannot uniquely resolve CurseForge tag {name}: {len(ids)} matches")
         return ids.pop()
     neo = version_id("NeoForge")
