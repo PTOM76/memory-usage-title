@@ -46,8 +46,16 @@ def main():
             candidates = [x for x in candidates if x.get("gameVersionTypeID") == 75125]
         elif name == "1.21" or name.startswith("1.21."):
             candidates = [x for x in candidates if x.get("gameVersionTypeID") == 77784]
-        elif name.startswith("26."):
+        elif name == "26.1" or name.startswith("26.1."):
             candidates = [x for x in candidates if x.get("gameVersionTypeID") == 83806]
+        elif name == "26.2" or name.startswith("26.2."):
+            candidates = [x for x in candidates if x.get("gameVersionTypeID") == 86297]
+        elif name == "26.3" or name.startswith("26.3."):
+            # Resolve the Minecraft Java release category from the API itself.
+            types = get_json(BASE + "/api/game/version-types", headers)
+            category_ids = {t["id"] for t in types if re.fullmatch(r"(?:Minecraft(?: Java(?: Edition)?)?\s+)?26\.3(?:\.x)?", t.get("name", ""), re.I)}
+            print("26.3 category candidates:", [(t["id"], t.get("name"), t.get("slug")) for t in types if t["id"] in {x.get("gameVersionTypeID") for x in candidates}])
+            candidates = [x for x in candidates if x.get("gameVersionTypeID") in category_ids]
         ids = {x["id"] for x in candidates}
         if len(ids) != 1:
             print("Matching tags:", [(x["id"], x.get("gameVersionTypeID"), x.get("slug")) for x in versions if x["name"].casefold() == name.casefold()])
