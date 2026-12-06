@@ -1,5 +1,5 @@
 {
-  "dry_run": true,
+  "dry_run": false,
   "build_run_id": 47600341862,
   "mod_version": "0.1.2-early-fix",
   "release_type": "alpha",
@@ -26,5 +26,5 @@
     "26.3"
   ],
   "changelog": "Early Fix 0.1.2 — NeoForge Alpha for the indicated Minecraft version.\n\n- Displays Minecraft JVM heap usage and maximum allocation in the window title.\n- Compiled against the indicated Minecraft/NeoForge version and passed artifact checks.\n- In-game testing is pending for this target. Please report issues with the Minecraft and NeoForge versions and relevant logs.\n\nOriginal developer: Pitan. Additional maintainer: DraconiaLegends.",
-  "test_revision": 3
+  "test_revision": 4
 }
