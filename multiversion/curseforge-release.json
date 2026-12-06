@@ -4,8 +4,27 @@
   "mod_version": "0.1.2-early-fix",
   "release_type": "alpha",
   "targets": [
-    "1.21.1"
+    "1.20.2",
+    "1.20.4",
+    "1.20.5",
+    "1.20.6",
+    "1.21",
+    "1.21.2",
+    "1.21.3",
+    "1.21.4",
+    "1.21.5",
+    "1.21.6",
+    "1.21.7",
+    "1.21.8",
+    "1.21.9",
+    "1.21.10",
+    "1.21.11",
+    "26.1",
+    "26.1.1",
+    "26.1.2",
+    "26.2",
+    "26.3"
   ],
-  "changelog": "Early testing build. Compiled against NeoForge for the indicated Minecraft version. In-game compatibility is not yet verified. Original developer: Pitan. Additional maintainer: DraconiaLegends.",
-  "test_revision": 2
+  "changelog": "Early Fix 0.1.2 — NeoForge Alpha for the indicated Minecraft version.\n\n- Displays Minecraft JVM heap usage and maximum allocation in the window title.\n- Compiled against the indicated Minecraft/NeoForge version and passed artifact checks.\n- In-game testing is pending for this target. Please report issues with the Minecraft and NeoForge versions and relevant logs.\n\nOriginal developer: Pitan. Additional maintainer: DraconiaLegends.",
+  "test_revision": 3
 }
