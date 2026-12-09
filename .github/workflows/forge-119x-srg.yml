@@ -1,0 +1,224 @@
+name: Forge 1.19.x SRG consolidation
+on:
+  push:
+    branches: [forge-fabric-clusters]
+    paths: ['.github/workflows/forge-119x-srg.yml']
+permissions:
+  contents: read
+jobs:
+  compile:
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - {mc: '1.19', forge: '41.1.0'}
+          - {mc: '1.19.1', forge: '42.0.9'}
+          - {mc: '1.19.2', forge: '43.5.0'}
+          - {mc: '1.19.3', forge: '44.1.0'}
+          - {mc: '1.19.4', forge: '45.4.0'}
+    name: Forge SRG ${{ matrix.mc }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.8'
+      - name: Generate ForgeGradle 6 and MixinGradle project
+        env:
+          MC: ${{ matrix.mc }}
+          FORGE: ${{ matrix.forge }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, shutil
+          root=pathlib.Path.cwd()
+          mc,forge=os.environ["MC"],os.environ["FORGE"]
+          p=root/"forge-srg"
+          p.mkdir()
+          (p/"settings.gradle").write_text("""pluginManagement {
+              repositories {
+                  gradlePluginPortal()
+                  maven { url = 'https://maven.minecraftforge.net/' }
+                  maven { url = 'https://repo.spongepowered.org/repository/maven-public/' }
+              }
+          }
+          rootProject.name = 'memory-usage-title-forge-srg'
+          """)
+          (p/"gradle.properties").write_text("org.gradle.jvmargs=-Xmx3G\n")
+          (p/"build.gradle").write_text("""plugins {
+              id 'java'
+              id 'net.minecraftforge.gradle' version '[6.0,6.2)'
+              id 'org.spongepowered.mixin' version '0.7-SNAPSHOT'
+          }
+          version = '0.1.3-alpha'
+          group = 'net.pitan76'
+          base.archivesName = 'memory-usage-title-forge-MC_VERSION'
+          java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+          minecraft {
+              mappings channel: 'official', version: 'MC_VERSION'
+          }
+          repositories {
+              maven { url = 'https://repo.spongepowered.org/repository/maven-public/' }
+              mavenCentral()
+          }
+          dependencies {
+              minecraft 'net.minecraftforge:forge:MC_VERSION-FORGE_VERSION'
+              annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
+          }
+          mixin {
+              add sourceSets.main, 'memoryusagetitle.refmap.json'
+              config 'memoryusagetitle-common.mixins.json'
+          }
+          tasks.withType(JavaCompile).configureEach {
+              options.encoding = 'UTF-8'
+              options.release = 17
+          }
+          tasks.named('jar', Jar) {
+              manifest {
+                  attributes['MixinConfigs'] = 'memoryusagetitle-common.mixins.json'
+                  attributes['Implementation-Version'] = project.version
+              }
+              finalizedBy 'reobfJar'
+          }
+          """.replace('MC_VERSION',mc).replace('FORGE_VERSION',forge))
+          j=p/"src/main/java/net/pitan76/memoryusagetitle"
+          (j/"mixin").mkdir(parents=True)
+          (j/"forge").mkdir()
+          shared=root/"multiversion/shared/src/main/java/net/pitan76/memoryusagetitle"
+          shutil.copyfile(shared/"MemoryUsageTitle.java",j/"MemoryUsageTitle.java")
+          source=(shared/"mixin/MinecraftClientMixin.java").read_text()
+          source=source.replace(", remap = false","")
+          assert "remap = false" not in source
+          (j/"mixin/MinecraftClientMixin.java").write_text(source)
+          (j/"forge/MemoryUsageTitleForge.java").write_text("""package net.pitan76.memoryusagetitle.forge;
+          import net.minecraftforge.fml.common.Mod;
+          import net.pitan76.memoryusagetitle.MemoryUsageTitle;
+          @Mod(MemoryUsageTitle.MOD_ID)
+          public class MemoryUsageTitleForge {
+              public MemoryUsageTitleForge() {}
+          }
+          """)
+          res=p/"src/main/resources"
+          (res/"META-INF").mkdir(parents=True)
+          (res/"assets/memoryusagetitle").mkdir(parents=True)
+          shutil.copyfile(root/"LICENSE",res/"LICENSE")
+          shutil.copyfile(root/"common/src/main/resources/assets/memoryusagetitle/logo.png",res/"assets/memoryusagetitle/logo.png")
+          cfg={"required":True,"minVersion":"0.8","package":"net.pitan76.memoryusagetitle.mixin","compatibilityLevel":"JAVA_17","client":["MinecraftClientMixin"],"refmap":"memoryusagetitle.refmap.json","injectors":{"defaultRequire":1}}
+          (res/"memoryusagetitle-common.mixins.json").write_text(json.dumps(cfg,indent=2))
+          (res/"META-INF/mods.toml").write_text(f'''modLoader="javafml"
+          loaderVersion="[{forge.split('.')[0]},)"
+          license="MIT"
+          issueTrackerURL="https://github.com/PTOM76/memory-usage-title/issues"
+          [[mods]]
+          modId="memoryusagetitle"
+          version="0.1.3-alpha"
+          displayName="Memory Usage Title"
+          authors="Pitan; DraconiaLegends (maintenance)"
+          displayURL="https://www.curseforge.com/minecraft/mc-mods/memory-usage-title"
+          logoFile="assets/memoryusagetitle/logo.png"
+          description="Displays JVM heap usage and maximum allocation in the Minecraft title bar."
+          displayTest="IGNORE_ALL_VERSION"
+          [[dependencies.memoryusagetitle]]
+          modId="forge"
+          mandatory=true
+          versionRange="[{forge},)"
+          ordering="NONE"
+          side="BOTH"
+          [[dependencies.memoryusagetitle]]
+          modId="minecraft"
+          mandatory=true
+          versionRange="[{mc}]"
+          ordering="NONE"
+          side="BOTH"
+          ''')
+          PY
+      - name: Compile and remap to production SRG
+        working-directory: forge-srg
+        run: gradle --no-daemon clean build reobfJar --stacktrace
+      - name: Validate remapped candidate and refmap
+        env:
+          MC: ${{ matrix.mc }}
+        run: |
+          python3 - <<'PY'
+          import json,os,pathlib,re,struct,tomllib,zipfile
+          mc=os.environ["MC"]
+          jar=pathlib.Path(f"forge-srg/build/libs/memory-usage-title-forge-{mc}-0.1.3-alpha.jar")
+          with zipfile.ZipFile(jar) as z:
+              assert z.testzip() is None
+              assert {"LICENSE","memoryusagetitle-common.mixins.json","memoryusagetitle.refmap.json","META-INF/mods.toml"} <= set(z.namelist())
+              mixin=z.read("net/pitan76/memoryusagetitle/mixin/MinecraftClientMixin.class")
+              assert struct.unpack(">H",mixin[6:8])[0]==61
+              assert re.search(rb"m_[0-9]+_",mixin), "Minecraft method reference is not SRG remapped"
+              refmap=json.loads(z.read("memoryusagetitle.refmap.json"))
+              assert "mappings" in refmap and refmap["mappings"], "Empty Mixin refmap"
+              ref=json.dumps(refmap)
+              assert "createTitle" in ref and "runTick" in ref and re.search(r"m_\d+_",ref), "Missing SRG injection target mappings"
+              m=tomllib.loads(z.read("META-INF/mods.toml").decode())
+              assert m["mods"][0]["modId"]=="memoryusagetitle" and m["mods"][0]["version"]=="0.1.3-alpha"
+              assert any(d["modId"]=="minecraft" and d["versionRange"]==f"[{mc}]" for d in m["dependencies"]["memoryusagetitle"])
+              assert b"MixinConfigs: memoryusagetitle-common.mixins.json" in z.read("META-INF/MANIFEST.MF")
+              assert not {"fabric.mod.json","META-INF/neoforge.mods.toml"} & set(z.namelist())
+          print(mc,"SRG JAR and refmap validated")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forge-srg-${{ matrix.mc }}-unpublished
+          path: forge-srg/build/libs/memory-usage-title-forge-${{ matrix.mc }}-0.1.3-alpha.jar
+          if-no-files-found: error
+          retention-days: 30
+  consolidate:
+    needs: compile
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: forge-srg-*-unpublished
+          path: builds
+      - name: Compare remapped bytecode and refmaps then widen metadata
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,pathlib,re,tomllib,zipfile
+          targets=["1.19","1.19.1","1.19.2","1.19.3","1.19.4"]
+          jars={mc:pathlib.Path("builds",f"forge-srg-{mc}-unpublished",f"memory-usage-title-forge-{mc}-0.1.3-alpha.jar") for mc in targets}
+          def identity(p):
+              with zipfile.ZipFile(p) as z:
+                  assert z.testzip() is None
+                  classes={n:hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist() if n.endswith(".class")}
+                  assert classes
+                  return classes,json.loads(z.read("memoryusagetitle.refmap.json")),json.loads(z.read("memoryusagetitle-common.mixins.json"))
+          base=identity(jars[targets[0]])
+          for mc,p in jars.items():
+              assert identity(p)==base,f"{mc}: SRG code or refmap differs; consolidation blocked"
+              print(mc,"identical SRG bytecode and mappings")
+          dest=pathlib.Path("candidate/memory-usage-title-forge-1.19.x-0.1.3-alpha.jar")
+          dest.parent.mkdir()
+          rng=",".join(f"[{mc}]" for mc in targets)
+          with zipfile.ZipFile(jars[targets[0]]) as src,zipfile.ZipFile(dest,"w",compression=zipfile.ZIP_DEFLATED) as out:
+              assert not any(re.match(r"META-INF/[^/]+\.(SF|RSA|DSA|EC)$",n,re.I) for n in src.namelist())
+              for item in src.infolist():
+                  data=src.read(item)
+                  if item.filename=="META-INF/mods.toml":
+                      s=data.decode()
+                      assert 'versionRange="[1.19]"' in s
+                      data=s.replace('versionRange="[1.19]"',f'versionRange="{rng}"').encode()
+                  out.writestr(item,data)
+          assert identity(dest)==base
+          with zipfile.ZipFile(dest) as z:
+              assert "LICENSE" in z.namelist()
+              m=tomllib.loads(z.read("META-INF/mods.toml").decode())
+              assert any(d["modId"]=="minecraft" and d["versionRange"]==rng for d in m["dependencies"]["memoryusagetitle"])
+          print("Consolidated five SRG targets; runtime testing pending")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forge-119x-srg-consolidated-unpublished
+          path: candidate/*.jar
+          if-no-files-found: error
+          retention-days: 30
