@@ -1,0 +1,117 @@
+name: Publish Forge and Fabric 1.17 Alphas
+on:
+  push:
+    branches: [forge-fabric-clusters]
+    paths: ['.github/workflows/publish-117x-forge-fabric-alpha.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: memory-usage-title-curseforge
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48354167876
+          name: forge-srg-1.17.1-unpublished
+          path: candidate/forge-srg
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48351736361
+          name: fabric-117x-consolidated-unpublished
+          path: candidate/fabric
+      - name: Preflight both JARs before submitting only those files
+        env:
+          CURSEFORGE_API_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re, subprocess, struct, tomllib, urllib.request, zipfile
+          token = os.environ.get("CURSEFORGE_API_TOKEN")
+          if not token:
+              raise SystemExit("Missing CurseForge token")
+          base = "https://minecraft.curseforge.com"
+          headers = {"X-Api-Token":token,"User-Agent":"MemoryUsageTitle-CI"}
+          def get_json(path):
+              with urllib.request.urlopen(urllib.request.Request(base+path,headers=headers),timeout=60) as response:
+                  return json.load(response)
+          versions = get_json("/api/game/versions")
+          types = get_json("/api/game/version-types")
+          def tag(name, category_ids):
+              ids = {x["id"] for x in versions if x["name"].casefold()==name.casefold() and x.get("gameVersionTypeID") in category_ids}
+              if len(ids)!=1:
+                  print("Ambiguous tag:",name,[(x["id"],x.get("gameVersionTypeID")) for x in versions if x["name"].casefold()==name.casefold()])
+                  raise SystemExit("Tag lookup failed before uploading")
+              return ids.pop()
+          loader_categories={x["gameVersionTypeID"] for x in versions if x["id"]==10150 and x["name"].casefold()=="neoforge"}
+          assert len(loader_categories)==1
+          assert any(x["id"]==9638 and x["name"].casefold()=="client" for x in versions)
+          def mc_tag(mc):
+              assert mc=="1.17" or mc.startswith("1.17.")
+              cats={x["id"] for x in types if re.fullmatch(r"(?:Minecraft(?: Java(?: Edition)?)?\s+)?1\.17(?:\.x)?",x.get("name",""),re.I)}
+              if not cats:
+                  print("No matching Java 1.17 category",[(x["id"],x.get("name")) for x in types if "1.17" in x.get("name","")])
+                  raise SystemExit("Missing game version category; no upload")
+              return tag(mc,cats)
+          selected = [
+              ("forge","forge-srg","1.17.1",["1.17.1"],16),
+              ("fabric","fabric","1.17.x",["1.17","1.17.1"],16),
+          ]
+          prepared=[]
+          for loader, directory, label, targets, java in selected:
+              filename=f"memory-usage-title-{loader}-{label}-0.1.3-alpha.jar"
+              jar=pathlib.Path("candidate",directory,filename)
+              assert jar.is_file(), jar
+              with zipfile.ZipFile(jar) as z:
+                  assert z.testzip() is None
+                  assert all(struct.unpack('>H',z.read(n)[6:8])[0]==60 for n in z.namelist() if n.endswith('.class'))
+                  names=set(z.namelist())
+                  assert {"LICENSE","memoryusagetitle-common.mixins.json","net/pitan76/memoryusagetitle/MemoryUsageTitle.class"} <= names
+                  assert "META-INF/neoforge.mods.toml" not in names
+                  if loader=="forge":
+                      assert "fabric.mod.json" not in names
+                      meta=tomllib.loads(z.read("META-INF/mods.toml").decode())
+                      assert any(m["modId"]=="memoryusagetitle" and m["version"]=="0.1.3-alpha" for m in meta["mods"])
+                      ranges=",".join("["+v+"]" for v in targets)
+                      assert any(d["modId"]=="minecraft" and d["versionRange"]==ranges for d in meta["dependencies"]["memoryusagetitle"])
+                      assert b"MixinConfigs: memoryusagetitle-common.mixins.json" in z.read("META-INF/MANIFEST.MF")
+                      assert "memoryusagetitle.refmap.json" in names
+                      refmap=json.loads(z.read("memoryusagetitle.refmap.json"))
+                      assert refmap.get("mappings")
+                      evidence="Compiled and reobfuscated against Forge 1.17.1 (37.1.1); validated production SRG mappings and Mixin reference map."
+                  else:
+                      assert "META-INF/mods.toml" not in names
+                      meta=json.loads(z.read("fabric.mod.json"))
+                      assert meta["id"]=="memoryusagetitle" and meta["version"]=="0.1.3-alpha"
+                      assert meta["environment"]=="client"
+                      assert meta["depends"]["minecraft"]==["="+v for v in targets]
+                      evidence="Compiled and remapped against Fabric for 1.17.1 and checked the required intermediary method signatures across all listed versions."
+              game_tags=[mc_tag(v) for v in targets]+[tag(loader,loader_categories),9638]
+              assert len(set(game_tags))==len(game_tags)
+              metadata={
+                  "displayName":f"Memory Usage Title - {loader.title()} {label} - 0.1.3 Alpha",
+                  "gameVersions":game_tags,
+                  "releaseType":"alpha",
+                  "isMarkedForManualRelease":False,
+                  "changelogType":"markdown",
+                  "changelog":f"Early Fix 0.1.3 — {loader.title()} Alpha.\n\n- Displays JVM heap usage and maximum allocation in the Minecraft title bar.\n- One client-side JAR targeting Minecraft {', '.join(targets)}.\n- {evidence}\n- In-game compatibility is not yet verified; please report issues with Minecraft and loader versions and relevant logs.\n- Requires Java {java} or newer as required by Minecraft. No CPU or server monitoring features are included.\n\nOriginal developer: Pitan. Additional maintainer: DraconiaLegends."
+              }
+              prepared.append((loader,jar,metadata))
+              print("Preflight passed:",filename,game_tags,flush=True)
+          assert len(prepared)==2
+          for loader, jar, metadata in prepared:
+              result=subprocess.run(["curl","--silent","--show-error","--fail","--max-time","180","--header","X-Api-Token: "+token,"--form-string","metadata="+json.dumps(metadata),"--form",f"file=@{jar}",base+"/api/projects/973764/upload-file"],capture_output=True,text=True)
+              if result.returncode:
+                  raise SystemExit(f"{loader}: upload failed or response uncertain. Check Author Console before retrying.")
+              fid=json.loads(result.stdout)["id"]
+              assert isinstance(fid,int) and fid>0
+              print(f"Uploaded {jar.name}; CurseForge file ID {fid}",flush=True)
+              with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
+                  out.write(f"- {jar.name}: CurseForge file ID {fid}\n")
+          PY
