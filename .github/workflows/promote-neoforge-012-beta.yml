@@ -1,0 +1,56 @@
+name: Promote 0.1.2 NeoForge Alphas to Beta
+on:
+  push:
+    branches: [neoforge-multiversion]
+    paths: ['.github/workflows/promote-neoforge-012-beta.yml']
+permissions:
+  contents: read
+concurrency:
+  group: memory-usage-title-curseforge
+  cancel-in-progress: false
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Promote only the 20 files from successful upload run 47643264383
+        env:
+          CURSEFORGE_API_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          token = os.environ.get("CURSEFORGE_API_TOKEN")
+          if not token:
+              raise SystemExit("Missing CurseForge token")
+          files = {
+              "1.20.2":10082685, "1.20.4":10082686, "1.20.5":10082687, "1.20.6":10082689,
+              "1.21":10082690, "1.21.2":10082691, "1.21.3":10082692, "1.21.4":10082693,
+              "1.21.5":10082694, "1.21.6":10082695, "1.21.7":10082696, "1.21.8":10082697,
+              "1.21.9":10082698, "1.21.10":10082699, "1.21.11":10082700,
+              "26.1":10082701, "26.1.1":10082702, "26.1.2":10082704, "26.2":10082705, "26.3":10082706,
+          }
+          assert len(files) == len(set(files.values())) == 20
+          assert "1.21.1" not in files
+          failures = []
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as summary:
+              summary.write("| Minecraft | File ID | Result |\n|---|---:|---|\n")
+              for mc, file_id in files.items():
+                  metadata = {"fileID":file_id,"releaseType":"beta"}
+                  response = subprocess.run(
+                      ["curl","--silent","--show-error","--fail","--max-time","25",
+                       "--header","X-Api-Token: "+token,
+                       "--form-string","metadata="+json.dumps(metadata),
+                       "https://minecraft.curseforge.com/api/projects/973764/update-file"],
+                      capture_output=True,text=True)
+                  try:
+                      ok = response.returncode == 0 and json.loads(response.stdout).get("id") == file_id
+                  except (ValueError, AttributeError):
+                      ok = False
+                  status = "Updated to Beta" if ok else "Not confirmed; check Author Console"
+                  print(f"{mc} {file_id}: {status}")
+                  summary.write(f"| {mc} | {file_id} | {status} |\n")
+                  if not ok:
+                      failures.append(mc)
+              if failures:
+                  raise SystemExit("Unconfirmed updates: "+", ".join(failures))
+          PY
