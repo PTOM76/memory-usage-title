@@ -1,0 +1,173 @@
+name: Consolidate 26.x candidates
+on:
+  push:
+    branches: [forge-fabric-clusters]
+    paths: ['.github/workflows/cluster-26x.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  candidates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48296892865
+          name: memory-usage-title-fabric-26.1-0.1.3-alpha
+          path: base/fabric
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47600341862
+          name: memory-usage-title-neoforge-26.1-0.1.2-early-fix
+          path: base/neoforge
+      - name: Check vanilla signatures for six stable Minecraft releases
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, pathlib, re, subprocess, urllib.request
+          versions = ("26.1","26.1.1","26.1.2","26.2","26.3","26.4")
+          manifest = json.load(urllib.request.urlopen("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json", timeout=60))
+          index = {x["id"]: x for x in manifest["versions"] if x["type"] == "release"}
+          work = pathlib.Path("clients")
+          work.mkdir()
+          results = {}
+          for mc in versions:
+              meta = json.load(urllib.request.urlopen(index[mc]["url"], timeout=60))
+              info = meta["downloads"]["client"]
+              jar = work / (mc + ".jar")
+              urllib.request.urlretrieve(info["url"], jar)
+              assert hashlib.sha1(jar.read_bytes()).hexdigest() == info["sha1"]
+              def javap(cls):
+                  return subprocess.check_output(["javap","-p","-classpath",str(jar),cls],text=True)
+              m = javap("net.minecraft.client.Minecraft")
+              w = javap("com.mojang.blaze3d.platform.Window")
+              common = bool(re.search(r"\bjava\.lang\.String createTitle\(\);",m))
+              fabric = common and bool(re.search(r"\bcom\.mojang\.blaze3d\.platform\.Window window;",m)) and bool(re.search(r"\bvoid tick\(\);",m)) and bool(re.search(r"\bvoid setTitle\(java\.lang\.String\);",w))
+              neo = common and bool(re.search(r"\bvoid runTick\(boolean\);",m)) and bool(re.search(r"public\s+void updateTitle\(\);",m))
+              results[mc] = {"fabric": fabric, "neoforge": neo}
+              print(mc, results[mc], flush=True)
+              jar.unlink()
+          pathlib.Path("signature-results.json").write_text(json.dumps(results,indent=2))
+          PY
+      - name: Assemble candidates only for complete signature matches
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, re, tomllib, zipfile
+          results = json.loads(pathlib.Path("signature-results.json").read_text())
+          versions = list(results)
+          assert versions == ["26.1","26.1.1","26.1.2","26.2","26.3","26.4"]
+          out = pathlib.Path("candidates")
+          out.mkdir()
+          for loader in ("fabric","neoforge"):
+              if not all(v[loader] for v in results.values()):
+                  print("Skipping",loader,"because one or more signature checks failed")
+                  continue
+              jars = list(pathlib.Path("base",loader).glob("*.jar"))
+              assert len(jars)==1, jars
+              target = out / f"memory-usage-title-{loader}-26.x-0.1.3-alpha.jar"
+              with zipfile.ZipFile(jars[0]) as src, zipfile.ZipFile(target,"w",compression=zipfile.ZIP_DEFLATED) as dst:
+                  assert src.testzip() is None
+                  assert not any(re.match(r"META-INF/[^/]+\.(SF|RSA|DSA|EC)$",n,re.I) for n in src.namelist()), "Refuse to modify signed jar"
+                  assert "LICENSE" in src.namelist()
+                  for entry in src.infolist():
+                      data = src.read(entry)
+                      if loader == "fabric" and entry.filename == "fabric.mod.json":
+                          obj = json.loads(data)
+                          assert obj["id"]=="memoryusagetitle" and obj["depends"]["minecraft"]=="26.1"
+                          obj["depends"]["minecraft"] = ["="+v for v in versions]
+                          obj["version"] = "0.1.3-alpha"
+                          data = (json.dumps(obj,indent=2)+"\n").encode()
+                      if loader == "neoforge" and entry.filename == "META-INF/neoforge.mods.toml":
+                          s = data.decode()
+                          obj = tomllib.loads(s)
+                          assert obj["mods"][0]["modId"]=="memoryusagetitle"
+                          assert 'versionRange="[26.1]"' in s
+                          s = s.replace('version="0.1.2-early-fix"','version="0.1.3-alpha"')
+                          s = s.replace('versionRange="[26.1]"','versionRange="'+",".join("["+v+"]" for v in versions)+'"')
+                          data = s.encode()
+                      dst.writestr(entry,data)
+              with zipfile.ZipFile(target) as z:
+                  assert z.testzip() is None
+                  assert "net/pitan76/memoryusagetitle/MemoryUsageTitle.class" in z.namelist()
+                  if loader=="fabric":
+                      meta=json.loads(z.read("fabric.mod.json"))
+                      assert meta["depends"]["minecraft"]==["="+v for v in versions]
+                      assert meta["version"]=="0.1.3-alpha"
+                  else:
+                      meta=tomllib.loads(z.read("META-INF/neoforge.mods.toml").decode())
+                      assert meta["mods"][0]["version"]=="0.1.3-alpha"
+                      assert any(d["modId"]=="minecraft" and d["versionRange"]==",".join("["+v+"]" for v in versions) for d in meta["dependencies"]["memoryusagetitle"])
+              print("Prepared",target,"(static signature check, not runtime verified)")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 26x-signature-results
+          path: signature-results.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 26x-unpublished-consolidated-candidates
+          path: candidates/*.jar
+          if-no-files-found: error
+  forge-baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: legacy/main
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Enable Forge 26.1 in the original build
+        working-directory: source
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re, shutil
+          settings=Path("settings.gradle")
+          s=settings.read_text()
+          assert '//include("forge")' in s
+          settings.write_text(s.replace('//include("forge")','include("forge")'))
+          p=Path("gradle.properties")
+          s=p.read_text()
+          assert "minecraft_version=26.1" in s
+          p.write_text(re.sub(r"(?m)^mod_version=.*$","mod_version=0.1.3-alpha",s))
+          p=Path("forge/src/main/resources/META-INF/mods.toml")
+          s=p.read_text()
+          assert s.count('versionRange = "[0,)"') == 2
+          s=s.replace('loaderVersion = "[0,)"','loaderVersion = "[62,)"')
+          s=s.replace('versionRange = "[0,)"','versionRange = "[62.0.9,)"',1)
+          s=s.replace('versionRange = "[0,)"','versionRange = "[26.1]"',1)
+          p.write_text(s)
+          shutil.copyfile("LICENSE","forge/src/main/resources/LICENSE")
+          PY
+          chmod +x gradlew
+          ./gradlew --no-daemon :forge:shadowJar
+      - name: Validate Forge baseline artifact
+        run: |
+          python3 - <<'PY'
+          import pathlib, tomllib, zipfile
+          files=list(pathlib.Path("source/forge/build/libs").glob("memoryusagetitle-forge-0.1.3-alpha.jar"))
+          assert len(files)==1, files
+          with zipfile.ZipFile(files[0]) as z:
+              assert z.testzip() is None
+              assert "LICENSE" in z.namelist()
+              assert "memoryusagetitle-common.mixins.json" in z.namelist()
+              meta=tomllib.loads(z.read("META-INF/mods.toml").decode())
+              assert meta["mods"][0]["version"]=="0.1.3-alpha"
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forge-26.1-baseline
+          path: source/forge/build/libs/memoryusagetitle-forge-0.1.3-alpha.jar
+          if-no-files-found: error
