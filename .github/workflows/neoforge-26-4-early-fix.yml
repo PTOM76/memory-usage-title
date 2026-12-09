@@ -1,0 +1,119 @@
+name: NeoForge 26.4 Early Fix Alpha
+on:
+  push:
+    branches: [forge-fabric-clusters]
+    paths: ['.github/workflows/neoforge-26-4-early-fix.yml']
+permissions:
+  contents: read
+concurrency:
+  group: memory-usage-title-curseforge
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.2.1'
+      - name: Test shared Early Fix formatter
+        run: |
+          mkdir -p heap-tests
+          javac -d heap-tests multiversion/shared/src/main/java/net/pitan76/memoryusagetitle/MemoryUsageTitle.java multiversion/tests/HeapDisplayTest.java
+          java -cp heap-tests HeapDisplayTest
+      - name: Generate project exclusively for stable Minecraft 26.4
+        run: |
+          python3 - <<'PY'
+          import sys, pathlib
+          sys.path.insert(0,"multiversion")
+          import generate
+          assert generate.VERSION == "0.1.2-early-fix"
+          generate.TARGETS["26.4"] = ("26.4.0.0-beta",25)
+          generate.generate("26.4",pathlib.Path("build-target"))
+          PY
+      - name: Compile against real NeoForge dependencies
+        run: gradle -p build-target --no-daemon build
+      - name: Verify the exact-version JAR
+        run: |
+          python3 - <<'PY'
+          import pathlib, shutil, tomllib, zipfile
+          expected="memory-usage-title-neoforge-26.4-0.1.2-early-fix.jar"
+          jars=[p for p in pathlib.Path("build-target/build/libs").glob("*.jar") if not p.name.endswith("-sources.jar")]
+          assert len(jars)==1 and jars[0].name==expected,jars
+          with zipfile.ZipFile(jars[0]) as z:
+              assert z.testzip() is None
+              assert {"LICENSE","memoryusagetitle-common.mixins.json","net/pitan76/memoryusagetitle/MemoryUsageTitle.class","net/pitan76/memoryusagetitle/mixin/MinecraftClientMixin.class","net/pitan76/memoryusagetitle/neoforge/MemoryUsageTitleNeoForge.class"} <= set(z.namelist())
+              m=tomllib.loads(z.read("META-INF/neoforge.mods.toml").decode())
+              assert any(x["modId"]=="memoryusagetitle" and x["version"]=="0.1.2-early-fix" for x in m["mods"])
+              assert any(d["modId"]=="minecraft" and d["versionRange"]=="[26.4]" for d in m["dependencies"]["memoryusagetitle"])
+              assert any(d["modId"]=="neoforge" and d["versionRange"]=="[26.4.0.0-beta,)" for d in m["dependencies"]["memoryusagetitle"])
+          out=pathlib.Path("candidate")
+          out.mkdir()
+          shutil.copyfile(jars[0],out/expected)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: neoforge-26.4-0.1.2-early-fix
+          path: candidate/*.jar
+          if-no-files-found: error
+          retention-days: 30
+  publish:
+    needs: build
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: neoforge-26.4-0.1.2-early-fix
+          path: candidate
+      - name: Submit only the 26.4 Alpha to CurseForge
+        env:
+          CURSEFORGE_API_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re, subprocess, urllib.request
+          token=os.environ.get("CURSEFORGE_API_TOKEN")
+          if not token:
+              raise SystemExit("Missing CurseForge token")
+          base="https://minecraft.curseforge.com"
+          headers={"X-Api-Token":token,"User-Agent":"MemoryUsageTitle-CI"}
+          def get_json(path):
+              with urllib.request.urlopen(urllib.request.Request(base+path,headers=headers),timeout=60) as r:
+                  return json.load(r)
+          versions=get_json("/api/game/versions")
+          types=get_json("/api/game/version-types")
+          cats={x["id"] for x in types if re.fullmatch(r"(?:Minecraft(?: Java(?: Edition)?)?\s+)?26\.4(?:\.x)?",x.get("name",""),re.I)}
+          ids={x["id"] for x in versions if x["name"]=="26.4" and x.get("gameVersionTypeID") in cats}
+          if len(ids)!=1:
+              print("Matching 26.4 tags:",[(x["id"],x.get("gameVersionTypeID")) for x in versions if x["name"]=="26.4"])
+              print("Matching categories:",[(x["id"],x.get("name")) for x in types if x["id"] in {v.get("gameVersionTypeID") for v in versions if v["name"]=="26.4"}])
+              raise SystemExit("No unique 26.4 release tag; upload blocked")
+          assert any(x["id"]==10150 and x["name"]=="NeoForge" for x in versions)
+          assert any(x["id"]==9638 and x["name"]=="Client" for x in versions)
+          jar=pathlib.Path("candidate/memory-usage-title-neoforge-26.4-0.1.2-early-fix.jar")
+          assert jar.is_file()
+          metadata={
+              "displayName":"Memory Usage Title - NeoForge 26.4 - 0.1.2-early-fix",
+              "gameVersions":[ids.pop(),10150,9638],
+              "releaseType":"alpha",
+              "isMarkedForManualRelease":False,
+              "changelogType":"markdown",
+              "changelog":"Early Fix 0.1.2 — NeoForge Alpha for Minecraft 26.4. Displays JVM heap usage and maximum allocation in the title bar. Compiled against NeoForge 26.4.0.0-beta and passed artifact checks. In-game testing is pending. Original developer: Pitan. Additional maintainer: DraconiaLegends."
+          }
+          print("Validated publication metadata:",metadata["gameVersions"],flush=True)
+          r=subprocess.run(["curl","--silent","--show-error","--fail","--max-time","180","--header","X-Api-Token: "+token,"--form-string","metadata="+json.dumps(metadata),"--form",f"file=@{jar}",base+"/api/projects/973764/upload-file"],capture_output=True,text=True)
+          if r.returncode:
+              raise SystemExit("Upload failed or response uncertain; inspect CurseForge before any retry")
+          fid=json.loads(r.stdout)["id"]
+          print("Uploaded 26.4 Alpha; CurseForge file ID",fid)
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
+              out.write(f"Uploaded NeoForge 26.4 Alpha: CurseForge file ID {fid}\n")
+          PY
