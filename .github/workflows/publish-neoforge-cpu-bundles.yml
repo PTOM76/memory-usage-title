@@ -1,0 +1,116 @@
+name: Publish NeoForge 0.1.4 CPU Alpha bundles
+on:
+  push:
+    branches: [neoforge-multiversion]
+    paths: ['.github/workflows/publish-neoforge-cpu-bundles.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: memory-usage-title-curseforge
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f675b5a154c714e68fc2dd9fa771a66f02d97b77
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49244983058
+          name: neo-cpu-generation-bundles-unpublished
+          path: candidate
+      - name: Preflight all five validated bundles then submit Alpha files
+        env:
+          CURSEFORGE_API_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re,subprocess,sys,urllib.request,zipfile
+          sys.path.insert(0,"multiversion/experimental")
+          import cpu_bundles as b
+          root=pathlib.Path("candidate")
+          manifest=json.loads((root/"release-manifest.json").read_text())
+          expected={
+              "1.20.2":["1.20.2"],
+              "1.20.4":["1.20.4"],
+              "1.20.5+1.20.6":["1.20.5","1.20.6"],
+              "1.21.x":["1.21"]+[f"1.21.{i}" for i in range(1,12)],
+              "26.x":["26.1","26.1.1","26.1.2","26.2","26.3","26.4"],
+          }
+          labels={b.filename(k):k for k in expected}
+          assert len(manifest)==5
+          assert {e["file"] for e in manifest}==set(labels)
+          assert {p.name for p in root.glob("*.jar")}==set(labels)
+          covered=[v for e in manifest for v in e["minecraft"]]
+          assert len(covered)==len(set(covered))==22 and set(covered)==set(b.TARGETS)
+          for e in manifest:
+              name=e["file"]
+              targets=expected[labels[name]]
+              assert e["minecraft"]==targets
+              assert e["java"]==b.TARGETS[targets[0]][1]
+              assert e["neoforge_range"]==b.neo_range(targets)
+              jar=root/name
+              assert hashlib.sha256(jar.read_bytes()).hexdigest()==e["sha256"]
+              with zipfile.ZipFile(jar) as z:
+                  b.verify(z,targets,e["neoforge_range"])
+              print("Verified artifact:",name,flush=True)
+          token=os.environ.get("CURSEFORGE_API_TOKEN")
+          if not token:
+              raise SystemExit("Missing CurseForge token")
+          base="https://minecraft.curseforge.com"
+          headers={"X-Api-Token":token,"User-Agent":"MemoryUsageTitle-CI"}
+          def get_json(path):
+              with urllib.request.urlopen(urllib.request.Request(base+path,headers=headers),timeout=60) as r:
+                  return json.load(r)
+          versions=get_json("/api/game/versions")
+          types=get_json("/api/game/version-types")
+          assert any(x["id"]==10150 and x["name"].casefold()=="neoforge" for x in versions)
+          assert any(x["id"]==9638 and x["name"].casefold()=="client" for x in versions)
+          categories={"1.20":75125,"1.21":77784,"26.1":83806,"26.2":86297}
+          def mc_tag(mc):
+              family=".".join(mc.split(".")[:2])
+              if family in categories:
+                  cats={categories[family]}
+              else:
+                  assert family in {"26.3","26.4"}
+                  pattern=r"(?:Minecraft(?: Java(?: Edition)?)?\s+)?"+re.escape(family)+r"(?:\.x)?"
+                  cats={x["id"] for x in types if re.fullmatch(pattern,x.get("name",""),re.I)}
+              ids={x["id"] for x in versions if x["name"]==mc and x.get("gameVersionTypeID") in cats}
+              if len(ids)!=1:
+                  print("Ambiguous tag:",mc,[(x["id"],x.get("gameVersionTypeID")) for x in versions if x["name"]==mc])
+                  raise SystemExit("Version tag lookup failed; no upload")
+              return ids.pop()
+          prepared=[]
+          for e in manifest:
+              label=labels[e["file"]]
+              targets=e["minecraft"]
+              java=e["java"]
+              tags=[mc_tag(v) for v in targets]+[10150,9638]
+              assert len(tags)==len(set(tags))
+              metadata={
+                  "displayName":f"Memory Usage Title - NeoForge {label} - 0.1.4 Alpha",
+                  "gameVersions":tags,
+                  "releaseType":"alpha",
+                  "isMarkedForManualRelease":False,
+                  "changelogType":"markdown",
+                  "changelog":f"CPU display — NeoForge 0.1.4 Alpha.\n\n- Supports Minecraft {', '.join(targets)}.\n- Same Minecraft JVM CPU monitoring as the original 1.21.1 CPU Alpha, normalized across available logical processors (0–100%).\n- CPU sampling at most once per second; CPU: N/A when unavailable.\n- Existing RAM usage, maximum heap and percentage display are unchanged.\n- No new dependencies, commands, GPU or server-wide monitoring.\n- Java {java} required by these Minecraft targets.\n- Compiled and validated against every listed target; compatible targets consolidated after bytecode, Mixin and resource comparison. In-game testing remains pending.\n\nOriginal developer: Pitan. Additional maintainer: DraconiaLegends."
+              }
+              prepared.append((root/e["file"],metadata))
+              print("Preflight passed:",e["file"],tags,flush=True)
+          assert len(prepared)==5
+          assert os.environ.get("GITHUB_RUN_ATTEMPT")=="1"
+          for jar,metadata in prepared:
+              result=subprocess.run(["curl","--silent","--show-error","--fail","--max-time","180","--header","X-Api-Token: "+token,"--form-string","metadata="+json.dumps(metadata),"--form",f"file=@{jar}",base+"/api/projects/973764/upload-file"],capture_output=True,text=True)
+              if result.returncode:
+                  raise SystemExit(f"{jar.name}: upload failed or response uncertain. Check Author Console before retrying.")
+              fid=json.loads(result.stdout)["id"]
+              assert isinstance(fid,int) and fid>0
+              print(f"Uploaded {jar.name}; CurseForge file ID {fid}",flush=True)
+              with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
+                  out.write(f"- {jar.name}: CurseForge file ID {fid}\n")
+          PY
