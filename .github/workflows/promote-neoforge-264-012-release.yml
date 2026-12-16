@@ -1,0 +1,42 @@
+name: Promote NeoForge 26.4 Early Fix to Release
+on:
+  push:
+    branches: [forge-fabric-clusters]
+    paths: ['.github/workflows/promote-neoforge-264-012-release.yml']
+permissions:
+  contents: read
+concurrency:
+  group: memory-usage-title-curseforge
+  cancel-in-progress: false
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Promote only the existing NeoForge 26.4 RAM-only Early Fix
+        env:
+          CURSEFORGE_API_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          token = os.environ.get("CURSEFORGE_API_TOKEN")
+          if not token:
+              raise SystemExit("Missing CurseForge token")
+          file_id = 10162184
+          metadata = {"fileID":file_id,"releaseType":"release"}
+          response = subprocess.run(
+              ["curl","--silent","--show-error","--fail","--max-time","25",
+               "--header","X-Api-Token: "+token,
+               "--form-string","metadata="+json.dumps(metadata),
+               "https://minecraft.curseforge.com/api/projects/973764/update-file"],
+              capture_output=True,text=True)
+          try:
+              ok=response.returncode==0 and json.loads(response.stdout).get("id")==file_id
+          except (ValueError,AttributeError):
+              ok=False
+          if not ok:
+              raise SystemExit("Update not confirmed; inspect Author Console before retrying")
+          print(f"NeoForge 26.4 Early Fix {file_id}: Updated to Release")
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
+              out.write(f"NeoForge 26.4 Early Fix {file_id}: Updated to Release\n")
+          PY
