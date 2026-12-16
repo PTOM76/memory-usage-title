@@ -1,0 +1,58 @@
+name: Promote Forge and Fabric 0.1.3 Early Fix to Release
+on:
+  push:
+    branches: [forge-fabric-clusters]
+    paths: ['.github/workflows/promote-forge-fabric-013-release.yml']
+permissions:
+  contents: read
+concurrency:
+  group: memory-usage-title-curseforge
+  cancel-in-progress: false
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Update only the 15 previously uploaded Early Fix files
+        env:
+          CURSEFORGE_API_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          token = os.environ.get("CURSEFORGE_API_TOKEN")
+          if not token:
+              raise SystemExit("Missing CurseForge token")
+          files = {
+              "Forge 1.16.x":10169613, "Fabric 1.16.x":10169614,
+              "Forge 1.17.1":10168620, "Fabric 1.17.x":10168621,
+              "Forge 1.18.x":10164645, "Fabric 1.18.x":10164646,
+              "Forge 1.19.x":10164206, "Fabric 1.19.x":10164207,
+              "Forge 1.20-1.20.4":10163546, "Forge 1.20.6":10163547,
+              "Fabric 1.20.x":10163549,
+              "Forge 1.21.x":10163052, "Fabric 1.21.x":10163053,
+              "Forge 26.x":10162655, "Fabric 26.x":10162656,
+          }
+          assert len(files)==len(set(files.values()))==15
+          failures=[]
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as summary:
+              summary.write("| Build | File ID | Result |\n|---|---:|---|\n")
+              for label,file_id in files.items():
+                  metadata={"fileID":file_id,"releaseType":"release"}
+                  response=subprocess.run(
+                      ["curl","--silent","--show-error","--fail","--max-time","25",
+                       "--header","X-Api-Token: "+token,
+                       "--form-string","metadata="+json.dumps(metadata),
+                       "https://minecraft.curseforge.com/api/projects/973764/update-file"],
+                      capture_output=True,text=True)
+                  try:
+                      ok=response.returncode==0 and json.loads(response.stdout).get("id")==file_id
+                  except (ValueError,AttributeError):
+                      ok=False
+                  status="Updated to Release" if ok else "Not confirmed; check Author Console"
+                  print(f"{label} {file_id}: {status}",flush=True)
+                  summary.write(f"| {label} | {file_id} | {status} |\n")
+                  if not ok:
+                      failures.append(label)
+              if failures:
+                  raise SystemExit("Unconfirmed updates: "+", ".join(failures))
+          PY
