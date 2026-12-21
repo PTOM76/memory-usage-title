@@ -1,0 +1,1017 @@
+name: Build and publish Fabric 0.1.4 CPU Alpha bundles
+on:
+  push:
+    branches: [forge-fabric-clusters]
+    paths: ['.github/workflows/fabric-014-cpu-alpha.yml']
+permissions:
+  contents: read
+jobs:
+  fabric116:
+    name: Fabric CPU Alpha 1.16.x
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: control
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: legacy/master
+          path: legacy
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Prepare Fabric Loom project
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, shutil
+          p=pathlib.Path("fabric-native")
+          p.mkdir()
+          targets=["1.16","1.16.1","1.16.2","1.16.3","1.16.4","1.16.5"]
+          (p/"settings.gradle").write_text("""pluginManagement {
+              repositories { maven { url = 'https://maven.fabricmc.net/' }; gradlePluginPortal(); mavenCentral() }
+          }
+          rootProject.name = 'memory-usage-title-fabric'
+          """)
+          (p/"gradle.properties").write_text("org.gradle.jvmargs=-Xmx3G\n")
+          (p/"build.gradle").write_text("""plugins {
+              id 'fabric-loom' version '1.9.2'
+          }
+          version = '0.1.4-alpha'
+          group = 'net.pitan76'
+          base.archivesName = 'memory-usage-title-fabric-1.16.x'
+          repositories { mavenCentral() }
+          dependencies {
+              minecraft 'com.mojang:minecraft:1.16.5'
+              mappings 'net.fabricmc:yarn:1.16.5+build.10:v2'
+              modImplementation 'net.fabricmc:fabric-loader:0.16.10'
+          }
+          java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+          tasks.withType(JavaCompile).configureEach {
+              options.encoding = 'UTF-8'
+              options.release = 8
+          }
+          """)
+          j=p/"src/main/java/net/pitan76/memoryusagetitle"
+          (j/"mixin").mkdir(parents=True)
+          shared=pathlib.Path("control/multiversion/shared/src/main/java/net/pitan76/memoryusagetitle/MemoryUsageTitle.java").read_text()
+          (j/"MemoryUsageTitle.java").write_text(shared)
+          (j/"mixin/MinecraftClientMixin.java").write_text("""package net.pitan76.memoryusagetitle.mixin;
+          import net.minecraft.client.MinecraftClient;
+          import net.pitan76.memoryusagetitle.MemoryUsageTitle;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.Shadow;
+          import org.spongepowered.asm.mixin.Unique;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+          @Mixin(MinecraftClient.class)
+          public abstract class MinecraftClientMixin {
+              @Shadow public abstract void updateWindowTitle();
+              @Unique private long mut$lastTitleUpdateNanos;
+              @Inject(method="getWindowTitle()Ljava/lang/String;", at=@At("RETURN"), cancellable=true)
+              private void mut$append(CallbackInfoReturnable<String> ci) {
+                  ci.setReturnValue(ci.getReturnValue() + " | " + MemoryUsageTitle.getUsageString());
+              }
+              @Inject(method="tick()V", at=@At("TAIL"))
+              private void mut$refresh(CallbackInfo ci) {
+                  long now = System.nanoTime();
+                  if (mut$lastTitleUpdateNanos == 0L || now-mut$lastTitleUpdateNanos >= 1_000_000_000L) {
+                      mut$lastTitleUpdateNanos=now;
+                      updateWindowTitle();
+                  }
+              }
+          }
+          """)
+          res=p/"src/main/resources"
+          (res/"assets/memoryusagetitle").mkdir(parents=True)
+          shutil.copyfile("control/LICENSE",res/"LICENSE")
+          shutil.copyfile("legacy/common/src/main/resources/assets/memoryusagetitle/logo.png",res/"assets/memoryusagetitle/logo.png")
+          meta=json.loads(pathlib.Path("legacy/fabric/src/main/resources/fabric.mod.json").read_text())
+          meta["version"]="0.1.4-alpha"
+          meta["description"]="Displays Minecraft JVM RAM and CPU usage in the window title."
+          meta["authors"]=["Pitan","DraconiaLegends (maintenance)"]
+          meta.pop("entrypoints",None)
+          meta["depends"]={"minecraft":["="+x for x in targets],"fabricloader":">=0.16.10","java":">=8"}
+          (res/"fabric.mod.json").write_text(json.dumps(meta,indent=2))
+          config={"required":True,"minVersion":"0.8","package":"net.pitan76.memoryusagetitle.mixin","compatibilityLevel":"JAVA_8","client":["MinecraftClientMixin"],"injectors":{"defaultRequire":1}}
+          (res/"memoryusagetitle-common.mixins.json").write_text(json.dumps(config,indent=2))
+          PY
+      - name: Verify intermediary mappings for every declared target
+        run: |
+          python3 - <<'PY'
+          import urllib.request
+          for v in ["1.16","1.16.1","1.16.2","1.16.3","1.16.4","1.16.5"]:
+              url=f"https://raw.githubusercontent.com/FabricMC/yarn/{v}/mappings/net/minecraft/client/MinecraftClient.mapping"
+              with urllib.request.urlopen(url,timeout=60) as r:
+                  lines={l.strip() for l in r.read().decode().splitlines()}
+              assert {"CLASS net/minecraft/class_310 net/minecraft/client/MinecraftClient","METHOD method_1574 tick ()V","METHOD method_24287 getWindowTitle ()Ljava/lang/String;","METHOD method_24288 updateWindowTitle ()V"} <= lines, v
+              print(v,"intermediary signatures match")
+          PY
+      - name: Attach CPU sampler and run Java 8 tests
+        run: python3 control/multiversion/experimental/cpu/attach_cpu.py fabric-native/src/main/java/net/pitan76/memoryusagetitle --release 8 --repo control
+      - name: Compile and remap actual 1.16.5 Fabric mod
+        working-directory: fabric-native
+        run: gradle --no-daemon clean build
+      - name: Verify distributable archive
+        run: |
+          python3 - <<'PY'
+          import json,pathlib,struct,zipfile
+          p=pathlib.Path("fabric-native/build/libs/memory-usage-title-fabric-1.16.x-0.1.4-alpha.jar")
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              assert {"LICENSE","fabric.mod.json","memoryusagetitle-common.mixins.json","net/pitan76/memoryusagetitle/MemoryUsageTitle.class","net/pitan76/memoryusagetitle/mixin/MinecraftClientMixin.class"} <= set(z.namelist())
+              m=json.loads(z.read("fabric.mod.json"))
+              assert m["id"]=="memoryusagetitle" and m["version"]=="0.1.4-alpha" and m["environment"]=="client"
+              assert m["depends"]["minecraft"]==["=1.16","=1.16.1","=1.16.2","=1.16.3","=1.16.4","=1.16.5"]
+              assert not {"META-INF/mods.toml","META-INF/neoforge.mods.toml"} & set(z.namelist())
+              data=z.read("net/pitan76/memoryusagetitle/mixin/MinecraftClientMixin.class")
+              assert b"net/minecraft/class_310" in data
+              assert struct.unpack(">H",data[6:8])[0]==52
+              assert all(struct.unpack(">H",z.read(n)[6:8])[0]==52 for n in z.namelist() if n.endswith(".class"))
+          print("Fabric candidate verified; runtime testing remains pending")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cpu-fabric-116x-unpublished
+          path: fabric-native/build/libs/memory-usage-title-fabric-1.16.x-0.1.4-alpha.jar
+          if-no-files-found: error
+          retention-days: 30
+
+  fabric117:
+    name: Fabric CPU Alpha 1.17.x
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: control
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: legacy/master
+          path: legacy
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Prepare Fabric Loom project
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, shutil
+          p=pathlib.Path("fabric-native")
+          p.mkdir()
+          targets=["1.17","1.17.1"]
+          (p/"settings.gradle").write_text("""pluginManagement {
+              repositories { maven { url = 'https://maven.fabricmc.net/' }; gradlePluginPortal(); mavenCentral() }
+          }
+          rootProject.name = 'memory-usage-title-fabric'
+          """)
+          (p/"gradle.properties").write_text("org.gradle.jvmargs=-Xmx3G\n")
+          (p/"build.gradle").write_text("""plugins {
+              id 'fabric-loom' version '1.9.2'
+          }
+          version = '0.1.4-alpha'
+          group = 'net.pitan76'
+          base.archivesName = 'memory-usage-title-fabric-1.17.x'
+          repositories { mavenCentral() }
+          dependencies {
+              minecraft 'com.mojang:minecraft:1.17.1'
+              mappings 'net.fabricmc:yarn:1.17.1+build.64:v2'
+              modImplementation 'net.fabricmc:fabric-loader:0.16.10'
+          }
+          java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+          tasks.withType(JavaCompile).configureEach {
+              options.encoding = 'UTF-8'
+              options.release = 16
+          }
+          """)
+          j=p/"src/main/java/net/pitan76/memoryusagetitle"
+          (j/"mixin").mkdir(parents=True)
+          shared=pathlib.Path("control/multiversion/shared/src/main/java/net/pitan76/memoryusagetitle/MemoryUsageTitle.java").read_text()
+          (j/"MemoryUsageTitle.java").write_text(shared)
+          (j/"mixin/MinecraftClientMixin.java").write_text("""package net.pitan76.memoryusagetitle.mixin;
+          import net.minecraft.client.MinecraftClient;
+          import net.pitan76.memoryusagetitle.MemoryUsageTitle;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.Shadow;
+          import org.spongepowered.asm.mixin.Unique;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+          @Mixin(MinecraftClient.class)
+          public abstract class MinecraftClientMixin {
+              @Shadow public abstract void updateWindowTitle();
+              @Unique private long mut$lastTitleUpdateNanos;
+              @Inject(method="getWindowTitle()Ljava/lang/String;", at=@At("RETURN"), cancellable=true)
+              private void mut$append(CallbackInfoReturnable<String> ci) {
+                  ci.setReturnValue(ci.getReturnValue() + " | " + MemoryUsageTitle.getUsageString());
+              }
+              @Inject(method="tick()V", at=@At("TAIL"))
+              private void mut$refresh(CallbackInfo ci) {
+                  long now = System.nanoTime();
+                  if (mut$lastTitleUpdateNanos == 0L || now-mut$lastTitleUpdateNanos >= 1_000_000_000L) {
+                      mut$lastTitleUpdateNanos=now;
+                      updateWindowTitle();
+                  }
+              }
+          }
+          """)
+          res=p/"src/main/resources"
+          (res/"assets/memoryusagetitle").mkdir(parents=True)
+          shutil.copyfile("control/LICENSE",res/"LICENSE")
+          shutil.copyfile("legacy/common/src/main/resources/assets/memoryusagetitle/logo.png",res/"assets/memoryusagetitle/logo.png")
+          meta=json.loads(pathlib.Path("legacy/fabric/src/main/resources/fabric.mod.json").read_text())
+          meta["version"]="0.1.4-alpha"
+          meta["description"]="Displays Minecraft JVM RAM and CPU usage in the window title."
+          meta["authors"]=["Pitan","DraconiaLegends (maintenance)"]
+          meta.pop("entrypoints",None)
+          meta["depends"]={"minecraft":["="+x for x in targets],"fabricloader":">=0.16.10","java":">=16"}
+          (res/"fabric.mod.json").write_text(json.dumps(meta,indent=2))
+          config={"required":True,"minVersion":"0.8","package":"net.pitan76.memoryusagetitle.mixin","compatibilityLevel":"JAVA_16","client":["MinecraftClientMixin"],"injectors":{"defaultRequire":1}}
+          (res/"memoryusagetitle-common.mixins.json").write_text(json.dumps(config,indent=2))
+          PY
+      - name: Verify intermediary mappings for every declared target
+        run: |
+          python3 - <<'PY'
+          import urllib.request
+          for v in ["1.17","1.17.1"]:
+              url=f"https://raw.githubusercontent.com/FabricMC/yarn/{v}/mappings/net/minecraft/client/MinecraftClient.mapping"
+              with urllib.request.urlopen(url,timeout=60) as r:
+                  lines={l.strip() for l in r.read().decode().splitlines()}
+              assert {"CLASS net/minecraft/class_310 net/minecraft/client/MinecraftClient","METHOD method_1574 tick ()V","METHOD method_24287 getWindowTitle ()Ljava/lang/String;","METHOD method_24288 updateWindowTitle ()V"} <= lines, v
+              print(v,"intermediary signatures match")
+          PY
+      - name: Attach CPU sampler and run Java 16 tests
+        run: python3 control/multiversion/experimental/cpu/attach_cpu.py fabric-native/src/main/java/net/pitan76/memoryusagetitle --release 16 --repo control
+      - name: Compile and remap actual 1.17.1 Fabric mod
+        working-directory: fabric-native
+        run: gradle --no-daemon clean build
+      - name: Verify distributable archive
+        run: |
+          python3 - <<'PY'
+          import json,pathlib,struct,zipfile
+          p=pathlib.Path("fabric-native/build/libs/memory-usage-title-fabric-1.17.x-0.1.4-alpha.jar")
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              assert {"LICENSE","fabric.mod.json","memoryusagetitle-common.mixins.json","net/pitan76/memoryusagetitle/MemoryUsageTitle.class","net/pitan76/memoryusagetitle/mixin/MinecraftClientMixin.class"} <= set(z.namelist())
+              m=json.loads(z.read("fabric.mod.json"))
+              assert m["id"]=="memoryusagetitle" and m["version"]=="0.1.4-alpha" and m["environment"]=="client"
+              assert m["depends"]["minecraft"]==["=1.17","=1.17.1"]
+              assert not {"META-INF/mods.toml","META-INF/neoforge.mods.toml"} & set(z.namelist())
+              data=z.read("net/pitan76/memoryusagetitle/mixin/MinecraftClientMixin.class")
+              assert b"net/minecraft/class_310" in data
+              assert struct.unpack(">H",data[6:8])[0]==60
+              assert all(struct.unpack(">H",z.read(n)[6:8])[0]==60 for n in z.namelist() if n.endswith(".class"))
+          print("Fabric candidate verified; runtime testing remains pending")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cpu-fabric-117x-unpublished
+          path: fabric-native/build/libs/memory-usage-title-fabric-1.17.x-0.1.4-alpha.jar
+          if-no-files-found: error
+          retention-days: 30
+
+  fabric118:
+    name: Fabric CPU Alpha 1.18.x
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: control
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: legacy/master
+          path: legacy
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Prepare Fabric Loom project
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, shutil
+          p=pathlib.Path("fabric-native")
+          p.mkdir()
+          targets=["1.18"]+[f"1.18.{i}" for i in range(1,3)]
+          (p/"settings.gradle").write_text("""pluginManagement {
+              repositories { maven { url = 'https://maven.fabricmc.net/' }; gradlePluginPortal(); mavenCentral() }
+          }
+          rootProject.name = 'memory-usage-title-fabric'
+          """)
+          (p/"gradle.properties").write_text("org.gradle.jvmargs=-Xmx3G\n")
+          (p/"build.gradle").write_text("""plugins {
+              id 'fabric-loom' version '1.9.2'
+          }
+          version = '0.1.4-alpha'
+          group = 'net.pitan76'
+          base.archivesName = 'memory-usage-title-fabric-1.18.x'
+          repositories { mavenCentral() }
+          dependencies {
+              minecraft 'com.mojang:minecraft:1.18.2'
+              mappings 'net.fabricmc:yarn:1.18.2+build.4:v2'
+              modImplementation 'net.fabricmc:fabric-loader:0.16.10'
+          }
+          java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+          tasks.withType(JavaCompile).configureEach {
+              options.encoding = 'UTF-8'
+              options.release = 17
+          }
+          """)
+          j=p/"src/main/java/net/pitan76/memoryusagetitle"
+          (j/"mixin").mkdir(parents=True)
+          shared=pathlib.Path("control/multiversion/shared/src/main/java/net/pitan76/memoryusagetitle/MemoryUsageTitle.java").read_text()
+          (j/"MemoryUsageTitle.java").write_text(shared)
+          (j/"mixin/MinecraftClientMixin.java").write_text("""package net.pitan76.memoryusagetitle.mixin;
+          import net.minecraft.client.MinecraftClient;
+          import net.pitan76.memoryusagetitle.MemoryUsageTitle;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.Shadow;
+          import org.spongepowered.asm.mixin.Unique;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+          @Mixin(MinecraftClient.class)
+          public abstract class MinecraftClientMixin {
+              @Shadow public abstract void updateWindowTitle();
+              @Unique private long mut$lastTitleUpdateNanos;
+              @Inject(method="getWindowTitle()Ljava/lang/String;", at=@At("RETURN"), cancellable=true)
+              private void mut$append(CallbackInfoReturnable<String> ci) {
+                  ci.setReturnValue(ci.getReturnValue() + " | " + MemoryUsageTitle.getUsageString());
+              }
+              @Inject(method="tick()V", at=@At("TAIL"))
+              private void mut$refresh(CallbackInfo ci) {
+                  long now = System.nanoTime();
+                  if (mut$lastTitleUpdateNanos == 0L || now-mut$lastTitleUpdateNanos >= 1_000_000_000L) {
+                      mut$lastTitleUpdateNanos=now;
+                      updateWindowTitle();
+                  }
+              }
+          }
+          """)
+          res=p/"src/main/resources"
+          (res/"assets/memoryusagetitle").mkdir(parents=True)
+          shutil.copyfile("control/LICENSE",res/"LICENSE")
+          shutil.copyfile("legacy/common/src/main/resources/assets/memoryusagetitle/logo.png",res/"assets/memoryusagetitle/logo.png")
+          meta=json.loads(pathlib.Path("legacy/fabric/src/main/resources/fabric.mod.json").read_text())
+          meta["version"]="0.1.4-alpha"
+          meta["description"]="Displays Minecraft JVM RAM and CPU usage in the window title."
+          meta["authors"]=["Pitan","DraconiaLegends (maintenance)"]
+          meta.pop("entrypoints",None)
+          meta["depends"]={"minecraft":["="+x for x in targets],"fabricloader":">=0.16.10","java":">=17"}
+          (res/"fabric.mod.json").write_text(json.dumps(meta,indent=2))
+          config={"required":True,"minVersion":"0.8","package":"net.pitan76.memoryusagetitle.mixin","compatibilityLevel":"JAVA_17","client":["MinecraftClientMixin"],"injectors":{"defaultRequire":1}}
+          (res/"memoryusagetitle-common.mixins.json").write_text(json.dumps(config,indent=2))
+          PY
+      - name: Verify intermediary mappings for every declared target
+        run: |
+          python3 - <<'PY'
+          import urllib.request
+          for v in ["1.18"]+[f"1.18.{i}" for i in range(1,3)]:
+              url=f"https://raw.githubusercontent.com/FabricMC/yarn/{v}/mappings/net/minecraft/client/MinecraftClient.mapping"
+              with urllib.request.urlopen(url,timeout=60) as r:
+                  lines={l.strip() for l in r.read().decode().splitlines()}
+              assert {"CLASS net/minecraft/class_310 net/minecraft/client/MinecraftClient","METHOD method_1574 tick ()V","METHOD method_24287 getWindowTitle ()Ljava/lang/String;","METHOD method_24288 updateWindowTitle ()V"} <= lines, v
+              print(v,"intermediary signatures match")
+          PY
+      - name: Attach CPU sampler and run Java 17 tests
+        run: python3 control/multiversion/experimental/cpu/attach_cpu.py fabric-native/src/main/java/net/pitan76/memoryusagetitle --release 17 --repo control
+      - name: Compile and remap actual 1.18.2 Fabric mod
+        working-directory: fabric-native
+        run: gradle --no-daemon clean build
+      - name: Verify distributable archive
+        run: |
+          python3 - <<'PY'
+          import json,pathlib,zipfile
+          p=pathlib.Path("fabric-native/build/libs/memory-usage-title-fabric-1.18.x-0.1.4-alpha.jar")
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              assert {"LICENSE","fabric.mod.json","memoryusagetitle-common.mixins.json","net/pitan76/memoryusagetitle/MemoryUsageTitle.class","net/pitan76/memoryusagetitle/mixin/MinecraftClientMixin.class"} <= set(z.namelist())
+              m=json.loads(z.read("fabric.mod.json"))
+              assert m["id"]=="memoryusagetitle" and m["version"]=="0.1.4-alpha" and m["environment"]=="client"
+              assert m["depends"]["minecraft"]==["=1.18"]+[f"=1.18.{i}" for i in range(1,3)]
+              assert not {"META-INF/mods.toml","META-INF/neoforge.mods.toml"} & set(z.namelist())
+              data=z.read("net/pitan76/memoryusagetitle/mixin/MinecraftClientMixin.class")
+              assert b"net/minecraft/class_310" in data
+          print("Fabric candidate verified; runtime testing remains pending")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cpu-fabric-118x-unpublished
+          path: fabric-native/build/libs/memory-usage-title-fabric-1.18.x-0.1.4-alpha.jar
+          if-no-files-found: error
+          retention-days: 30
+
+  fabric119:
+    name: Fabric CPU Alpha 1.19.x
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: control
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: legacy/master
+          path: legacy
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Prepare Fabric Loom project
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, shutil
+          p=pathlib.Path("fabric-native")
+          p.mkdir()
+          targets=["1.19"]+[f"1.19.{i}" for i in range(1,5)]
+          (p/"settings.gradle").write_text("""pluginManagement {
+              repositories { maven { url = 'https://maven.fabricmc.net/' }; gradlePluginPortal(); mavenCentral() }
+          }
+          rootProject.name = 'memory-usage-title-fabric'
+          """)
+          (p/"gradle.properties").write_text("org.gradle.jvmargs=-Xmx3G\n")
+          (p/"build.gradle").write_text("""plugins {
+              id 'fabric-loom' version '1.9.2'
+          }
+          version = '0.1.4-alpha'
+          group = 'net.pitan76'
+          base.archivesName = 'memory-usage-title-fabric-1.19.x'
+          repositories { mavenCentral() }
+          dependencies {
+              minecraft 'com.mojang:minecraft:1.19.4'
+              mappings 'net.fabricmc:yarn:1.19.4+build.2:v2'
+              modImplementation 'net.fabricmc:fabric-loader:0.16.10'
+          }
+          java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+          tasks.withType(JavaCompile).configureEach {
+              options.encoding = 'UTF-8'
+              options.release = 17
+          }
+          """)
+          j=p/"src/main/java/net/pitan76/memoryusagetitle"
+          (j/"mixin").mkdir(parents=True)
+          shared=pathlib.Path("control/multiversion/shared/src/main/java/net/pitan76/memoryusagetitle/MemoryUsageTitle.java").read_text()
+          (j/"MemoryUsageTitle.java").write_text(shared)
+          (j/"mixin/MinecraftClientMixin.java").write_text("""package net.pitan76.memoryusagetitle.mixin;
+          import net.minecraft.client.MinecraftClient;
+          import net.pitan76.memoryusagetitle.MemoryUsageTitle;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.Shadow;
+          import org.spongepowered.asm.mixin.Unique;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+          @Mixin(MinecraftClient.class)
+          public abstract class MinecraftClientMixin {
+              @Shadow public abstract void updateWindowTitle();
+              @Unique private long mut$lastTitleUpdateNanos;
+              @Inject(method="getWindowTitle()Ljava/lang/String;", at=@At("RETURN"), cancellable=true)
+              private void mut$append(CallbackInfoReturnable<String> ci) {
+                  ci.setReturnValue(ci.getReturnValue() + " | " + MemoryUsageTitle.getUsageString());
+              }
+              @Inject(method="tick()V", at=@At("TAIL"))
+              private void mut$refresh(CallbackInfo ci) {
+                  long now = System.nanoTime();
+                  if (mut$lastTitleUpdateNanos == 0L || now-mut$lastTitleUpdateNanos >= 1_000_000_000L) {
+                      mut$lastTitleUpdateNanos=now;
+                      updateWindowTitle();
+                  }
+              }
+          }
+          """)
+          res=p/"src/main/resources"
+          (res/"assets/memoryusagetitle").mkdir(parents=True)
+          shutil.copyfile("control/LICENSE",res/"LICENSE")
+          shutil.copyfile("legacy/common/src/main/resources/assets/memoryusagetitle/logo.png",res/"assets/memoryusagetitle/logo.png")
+          meta=json.loads(pathlib.Path("legacy/fabric/src/main/resources/fabric.mod.json").read_text())
+          meta["version"]="0.1.4-alpha"
+          meta["description"]="Displays Minecraft JVM RAM and CPU usage in the window title."
+          meta["authors"]=["Pitan","DraconiaLegends (maintenance)"]
+          meta.pop("entrypoints",None)
+          meta["depends"]={"minecraft":["="+x for x in targets],"fabricloader":">=0.16.10","java":">=17"}
+          (res/"fabric.mod.json").write_text(json.dumps(meta,indent=2))
+          config={"required":True,"minVersion":"0.8","package":"net.pitan76.memoryusagetitle.mixin","compatibilityLevel":"JAVA_17","client":["MinecraftClientMixin"],"injectors":{"defaultRequire":1}}
+          (res/"memoryusagetitle-common.mixins.json").write_text(json.dumps(config,indent=2))
+          PY
+      - name: Verify intermediary mappings for every declared target
+        run: |
+          python3 - <<'PY'
+          import urllib.request
+          for v in ["1.19"]+[f"1.19.{i}" for i in range(1,5)]:
+              url=f"https://raw.githubusercontent.com/FabricMC/yarn/{v}/mappings/net/minecraft/client/MinecraftClient.mapping"
+              with urllib.request.urlopen(url,timeout=60) as r:
+                  lines={l.strip() for l in r.read().decode().splitlines()}
+              assert {"CLASS net/minecraft/class_310 net/minecraft/client/MinecraftClient","METHOD method_1574 tick ()V","METHOD method_24287 getWindowTitle ()Ljava/lang/String;","METHOD method_24288 updateWindowTitle ()V"} <= lines, v
+              print(v,"intermediary signatures match")
+          PY
+      - name: Attach CPU sampler and run Java 17 tests
+        run: python3 control/multiversion/experimental/cpu/attach_cpu.py fabric-native/src/main/java/net/pitan76/memoryusagetitle --release 17 --repo control
+      - name: Compile and remap actual 1.19.4 Fabric mod
+        working-directory: fabric-native
+        run: gradle --no-daemon clean build
+      - name: Verify distributable archive
+        run: |
+          python3 - <<'PY'
+          import json,pathlib,zipfile
+          p=pathlib.Path("fabric-native/build/libs/memory-usage-title-fabric-1.19.x-0.1.4-alpha.jar")
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              assert {"LICENSE","fabric.mod.json","memoryusagetitle-common.mixins.json","net/pitan76/memoryusagetitle/MemoryUsageTitle.class","net/pitan76/memoryusagetitle/mixin/MinecraftClientMixin.class"} <= set(z.namelist())
+              m=json.loads(z.read("fabric.mod.json"))
+              assert m["id"]=="memoryusagetitle" and m["version"]=="0.1.4-alpha" and m["environment"]=="client"
+              assert m["depends"]["minecraft"]==["=1.19"]+[f"=1.19.{i}" for i in range(1,5)]
+              assert not {"META-INF/mods.toml","META-INF/neoforge.mods.toml"} & set(z.namelist())
+              data=z.read("net/pitan76/memoryusagetitle/mixin/MinecraftClientMixin.class")
+              assert b"net/minecraft/class_310" in data
+          print("Fabric candidate verified; runtime testing remains pending")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cpu-fabric-119x-unpublished
+          path: fabric-native/build/libs/memory-usage-title-fabric-1.19.x-0.1.4-alpha.jar
+          if-no-files-found: error
+          retention-days: 30
+
+  fabric120:
+    name: Fabric CPU Alpha 1.20.x
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: control
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: legacy/master
+          path: legacy
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Prepare Fabric Loom project
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, shutil
+          p=pathlib.Path("fabric-native")
+          p.mkdir()
+          targets=["1.20"]+[f"1.20.{i}" for i in range(1,7)]
+          (p/"settings.gradle").write_text("""pluginManagement {
+              repositories { maven { url = 'https://maven.fabricmc.net/' }; gradlePluginPortal(); mavenCentral() }
+          }
+          rootProject.name = 'memory-usage-title-fabric'
+          """)
+          (p/"gradle.properties").write_text("org.gradle.jvmargs=-Xmx3G\n")
+          (p/"build.gradle").write_text("""plugins {
+              id 'fabric-loom' version '1.9.2'
+          }
+          version = '0.1.4-alpha'
+          group = 'net.pitan76'
+          base.archivesName = 'memory-usage-title-fabric-1.20.x'
+          repositories { mavenCentral() }
+          dependencies {
+              minecraft 'com.mojang:minecraft:1.20.4'
+              mappings 'net.fabricmc:yarn:1.20.4+build.3:v2'
+              modImplementation 'net.fabricmc:fabric-loader:0.16.10'
+          }
+          java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+          tasks.withType(JavaCompile).configureEach {
+              options.encoding = 'UTF-8'
+              options.release = 17
+          }
+          """)
+          j=p/"src/main/java/net/pitan76/memoryusagetitle"
+          (j/"mixin").mkdir(parents=True)
+          shared=pathlib.Path("control/multiversion/shared/src/main/java/net/pitan76/memoryusagetitle/MemoryUsageTitle.java").read_text()
+          (j/"MemoryUsageTitle.java").write_text(shared)
+          (j/"mixin/MinecraftClientMixin.java").write_text("""package net.pitan76.memoryusagetitle.mixin;
+          import net.minecraft.client.MinecraftClient;
+          import net.pitan76.memoryusagetitle.MemoryUsageTitle;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.Shadow;
+          import org.spongepowered.asm.mixin.Unique;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+          @Mixin(MinecraftClient.class)
+          public abstract class MinecraftClientMixin {
+              @Shadow public abstract void updateWindowTitle();
+              @Unique private long mut$lastTitleUpdateNanos;
+              @Inject(method="getWindowTitle()Ljava/lang/String;", at=@At("RETURN"), cancellable=true)
+              private void mut$append(CallbackInfoReturnable<String> ci) {
+                  ci.setReturnValue(ci.getReturnValue() + " | " + MemoryUsageTitle.getUsageString());
+              }
+              @Inject(method="tick()V", at=@At("TAIL"))
+              private void mut$refresh(CallbackInfo ci) {
+                  long now = System.nanoTime();
+                  if (mut$lastTitleUpdateNanos == 0L || now-mut$lastTitleUpdateNanos >= 1_000_000_000L) {
+                      mut$lastTitleUpdateNanos=now;
+                      updateWindowTitle();
+                  }
+              }
+          }
+          """)
+          res=p/"src/main/resources"
+          (res/"assets/memoryusagetitle").mkdir(parents=True)
+          shutil.copyfile("control/LICENSE",res/"LICENSE")
+          shutil.copyfile("legacy/common/src/main/resources/assets/memoryusagetitle/logo.png",res/"assets/memoryusagetitle/logo.png")
+          meta=json.loads(pathlib.Path("legacy/fabric/src/main/resources/fabric.mod.json").read_text())
+          meta["version"]="0.1.4-alpha"
+          meta["description"]="Displays Minecraft JVM RAM and CPU usage in the window title."
+          meta["authors"]=["Pitan","DraconiaLegends (maintenance)"]
+          meta.pop("entrypoints",None)
+          meta["depends"]={"minecraft":["="+x for x in targets],"fabricloader":">=0.16.10","java":">=17"}
+          (res/"fabric.mod.json").write_text(json.dumps(meta,indent=2))
+          config={"required":True,"minVersion":"0.8","package":"net.pitan76.memoryusagetitle.mixin","compatibilityLevel":"JAVA_17","client":["MinecraftClientMixin"],"injectors":{"defaultRequire":1}}
+          (res/"memoryusagetitle-common.mixins.json").write_text(json.dumps(config,indent=2))
+          PY
+      - name: Verify intermediary mappings for every declared target
+        run: |
+          python3 - <<'PY'
+          import urllib.request
+          for v in ["1.20"]+[f"1.20.{i}" for i in range(1,7)]:
+              url=f"https://raw.githubusercontent.com/FabricMC/yarn/{v}/mappings/net/minecraft/client/MinecraftClient.mapping"
+              with urllib.request.urlopen(url,timeout=60) as r:
+                  lines={l.strip() for l in r.read().decode().splitlines()}
+              assert {"CLASS net/minecraft/class_310 net/minecraft/client/MinecraftClient","METHOD method_1574 tick ()V","METHOD method_24287 getWindowTitle ()Ljava/lang/String;","METHOD method_24288 updateWindowTitle ()V"} <= lines, v
+              print(v,"intermediary signatures match")
+          PY
+      - name: Attach CPU sampler and run Java 17 tests
+        run: python3 control/multiversion/experimental/cpu/attach_cpu.py fabric-native/src/main/java/net/pitan76/memoryusagetitle --release 17 --repo control
+      - name: Compile and remap actual 1.20.4 Fabric mod
+        working-directory: fabric-native
+        run: gradle --no-daemon clean build
+      - name: Verify distributable archive
+        run: |
+          python3 - <<'PY'
+          import json,pathlib,zipfile
+          p=pathlib.Path("fabric-native/build/libs/memory-usage-title-fabric-1.20.x-0.1.4-alpha.jar")
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              assert {"LICENSE","fabric.mod.json","memoryusagetitle-common.mixins.json","net/pitan76/memoryusagetitle/MemoryUsageTitle.class","net/pitan76/memoryusagetitle/mixin/MinecraftClientMixin.class"} <= set(z.namelist())
+              m=json.loads(z.read("fabric.mod.json"))
+              assert m["id"]=="memoryusagetitle" and m["version"]=="0.1.4-alpha" and m["environment"]=="client"
+              assert m["depends"]["minecraft"]==["=1.20"]+[f"=1.20.{i}" for i in range(1,7)]
+              assert not {"META-INF/mods.toml","META-INF/neoforge.mods.toml"} & set(z.namelist())
+              data=z.read("net/pitan76/memoryusagetitle/mixin/MinecraftClientMixin.class")
+              assert b"net/minecraft/class_310" in data
+          print("Fabric candidate verified; runtime testing remains pending")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cpu-fabric-120x-unpublished
+          path: fabric-native/build/libs/memory-usage-title-fabric-1.20.x-0.1.4-alpha.jar
+          if-no-files-found: error
+          retention-days: 30
+
+  fabric121:
+    name: Fabric CPU Alpha 1.21.x
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: control
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: legacy/master
+          path: legacy
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.12.1'
+      - name: Prepare Fabric Loom project
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, shutil
+          p=pathlib.Path("fabric-native")
+          p.mkdir()
+          targets=["1.21"]+[f"1.21.{i}" for i in range(1,12)]
+          (p/"settings.gradle").write_text("""pluginManagement {
+              repositories { maven { url = 'https://maven.fabricmc.net/' }; gradlePluginPortal(); mavenCentral() }
+          }
+          rootProject.name = 'memory-usage-title-fabric'
+          """)
+          (p/"gradle.properties").write_text("org.gradle.jvmargs=-Xmx3G\n")
+          (p/"build.gradle").write_text("""plugins {
+              id 'fabric-loom' version '1.10.5'
+          }
+          version = '0.1.4-alpha'
+          group = 'net.pitan76'
+          base.archivesName = 'memory-usage-title-fabric-1.21.x'
+          repositories { mavenCentral() }
+          dependencies {
+              minecraft 'com.mojang:minecraft:1.21.1'
+              mappings 'net.fabricmc:yarn:1.21.1+build.3:v2'
+              modImplementation 'net.fabricmc:fabric-loader:0.16.10'
+          }
+          java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+          tasks.withType(JavaCompile).configureEach {
+              options.encoding = 'UTF-8'
+              options.release = 21
+          }
+          """)
+          j=p/"src/main/java/net/pitan76/memoryusagetitle"
+          (j/"mixin").mkdir(parents=True)
+          shared=pathlib.Path("control/multiversion/shared/src/main/java/net/pitan76/memoryusagetitle/MemoryUsageTitle.java").read_text()
+          (j/"MemoryUsageTitle.java").write_text(shared)
+          (j/"mixin/MinecraftClientMixin.java").write_text("""package net.pitan76.memoryusagetitle.mixin;
+          import net.minecraft.client.MinecraftClient;
+          import net.pitan76.memoryusagetitle.MemoryUsageTitle;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.Shadow;
+          import org.spongepowered.asm.mixin.Unique;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+          @Mixin(MinecraftClient.class)
+          public abstract class MinecraftClientMixin {
+              @Shadow public abstract void updateWindowTitle();
+              @Unique private long mut$lastTitleUpdateNanos;
+              @Inject(method="getWindowTitle()Ljava/lang/String;", at=@At("RETURN"), cancellable=true)
+              private void mut$append(CallbackInfoReturnable<String> ci) {
+                  ci.setReturnValue(ci.getReturnValue() + " | " + MemoryUsageTitle.getUsageString());
+              }
+              @Inject(method="tick()V", at=@At("TAIL"))
+              private void mut$refresh(CallbackInfo ci) {
+                  long now = System.nanoTime();
+                  if (mut$lastTitleUpdateNanos == 0L || now-mut$lastTitleUpdateNanos >= 1_000_000_000L) {
+                      mut$lastTitleUpdateNanos=now;
+                      updateWindowTitle();
+                  }
+              }
+          }
+          """)
+          res=p/"src/main/resources"
+          (res/"assets/memoryusagetitle").mkdir(parents=True)
+          shutil.copyfile("control/LICENSE",res/"LICENSE")
+          shutil.copyfile("legacy/common/src/main/resources/assets/memoryusagetitle/logo.png",res/"assets/memoryusagetitle/logo.png")
+          meta=json.loads(pathlib.Path("legacy/fabric/src/main/resources/fabric.mod.json").read_text())
+          meta["version"]="0.1.4-alpha"
+          meta["description"]="Displays Minecraft JVM RAM and CPU usage in the window title."
+          meta["authors"]=["Pitan","DraconiaLegends (maintenance)"]
+          meta.pop("entrypoints",None)
+          meta["depends"]={"minecraft":["="+x for x in targets],"fabricloader":">=0.16.10","java":">=21"}
+          (res/"fabric.mod.json").write_text(json.dumps(meta,indent=2))
+          config={"required":True,"minVersion":"0.8","package":"net.pitan76.memoryusagetitle.mixin","compatibilityLevel":"JAVA_21","client":["MinecraftClientMixin"],"injectors":{"defaultRequire":1}}
+          (res/"memoryusagetitle-common.mixins.json").write_text(json.dumps(config,indent=2))
+          PY
+      - name: Verify intermediary mappings for every declared target
+        run: |
+          python3 - <<'PY'
+          import urllib.request
+          for v in ["1.21"]+[f"1.21.{i}" for i in range(1,12)]:
+              url=f"https://raw.githubusercontent.com/FabricMC/yarn/{v}/mappings/net/minecraft/client/MinecraftClient.mapping"
+              with urllib.request.urlopen(url,timeout=60) as r:
+                  lines={l.strip() for l in r.read().decode().splitlines()}
+              assert {"CLASS net/minecraft/class_310 net/minecraft/client/MinecraftClient","METHOD method_1574 tick ()V","METHOD method_24287 getWindowTitle ()Ljava/lang/String;","METHOD method_24288 updateWindowTitle ()V"} <= lines, v
+              print(v,"intermediary signatures match")
+          PY
+      - name: Attach CPU sampler and run Java 21 tests
+        run: python3 control/multiversion/experimental/cpu/attach_cpu.py fabric-native/src/main/java/net/pitan76/memoryusagetitle --release 21 --repo control
+      - name: Compile and remap actual 1.21.1 Fabric mod
+        working-directory: fabric-native
+        run: gradle --no-daemon clean build
+      - name: Verify distributable archive
+        run: |
+          python3 - <<'PY'
+          import json,pathlib,zipfile
+          p=pathlib.Path("fabric-native/build/libs/memory-usage-title-fabric-1.21.x-0.1.4-alpha.jar")
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              assert {"LICENSE","fabric.mod.json","memoryusagetitle-common.mixins.json","net/pitan76/memoryusagetitle/MemoryUsageTitle.class","net/pitan76/memoryusagetitle/mixin/MinecraftClientMixin.class"} <= set(z.namelist())
+              m=json.loads(z.read("fabric.mod.json"))
+              assert m["id"]=="memoryusagetitle" and m["version"]=="0.1.4-alpha" and m["environment"]=="client"
+              assert m["depends"]["minecraft"]==["=1.21"]+[f"=1.21.{i}" for i in range(1,12)]
+              assert not {"META-INF/mods.toml","META-INF/neoforge.mods.toml"} & set(z.namelist())
+              data=z.read("net/pitan76/memoryusagetitle/mixin/MinecraftClientMixin.class")
+              assert b"net/minecraft/class_310" in data
+          print("Fabric candidate verified; runtime testing remains pending")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cpu-fabric-121x-unpublished
+          path: fabric-native/build/libs/memory-usage-title-fabric-1.21.x-0.1.4-alpha.jar
+          if-no-files-found: error
+          retention-days: 30
+
+  fabric26:
+    name: Fabric CPU Alpha 26.x
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {loader: fabric, mc: '26.1', java: '25', ref: 'legacy/main', task: ':fabric:shadowJar'}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: control
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+      - name: Prepare exact-version candidate
+        env:
+          LOADER: ${{ matrix.loader }}
+          MC: ${{ matrix.mc }}
+          JAVA_TARGET: ${{ matrix.java }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, shutil
+          from pathlib import Path
+          loader, mc, java = (os.environ[k] for k in ("LOADER","MC","JAVA_TARGET"))
+          root = Path("source")
+          version = "0.1.4-alpha"
+          p = root / "gradle.properties"
+          s = p.read_text()
+          assert re.search(r"(?m)^minecraft_version=" + re.escape(mc) + r"$", s)
+          p.write_text(re.sub(r"(?m)^mod_version=.*$", "mod_version=" + version, s))
+          # Use the shared early-fix formatter while preserving legacy entrypoint and title cache.
+          shared = Path("control/multiversion/shared/src/main/java/net/pitan76/memoryusagetitle/MemoryUsageTitle.java").read_text()
+          marker = 'public static final String MOD_ID = "memoryusagetitle";'
+          assert marker in shared
+          shared = shared.replace(marker, marker + '\n    public static String CACHE_TITLE = "";\n    public static void init() {}')
+          (root / "common/src/main/java/net/pitan76/memoryusagetitle/MemoryUsageTitle.java").write_text(shared)
+          if loader == "fabric":
+              p = root / "fabric/src/main/resources/fabric.mod.json"
+              obj = json.loads(p.read_text())
+              obj["depends"]["minecraft"] = ["="+v for v in ["26.1","26.1.1","26.1.2","26.2","26.3","26.4"]]
+              obj["description"] = "Displays Minecraft JVM RAM and CPU usage in the window title."
+              obj["depends"]["java"] = ">=" + java
+              obj["depends"]["fabricloader"] = ">=" + re.search(r"(?m)^fabric_loader_version=(.+)$",s)[1]
+              obj["authors"] = ["Pitan", "DraconiaLegends (maintenance)"]
+              p.write_text(json.dumps(obj, indent=2) + "\n")
+          else:
+              p = root / "forge/src/main/resources/META-INF/mods.toml"
+              s = p.read_text()
+              assert s.count('versionRange = "[0,)"') == 2
+              s = s.replace('loaderVersion = "[0,)"','loaderVersion = "[49,)"')
+              s = s.replace('versionRange = "[0,)"','versionRange = "[49.0.27,)"',1)
+              s = s.replace('versionRange = "[0,)"',f'versionRange = "[{mc}]"',1)
+              s = s.replace('authors = "Pitan"', 'authors = "Pitan; DraconiaLegends (maintenance)"')
+              p.write_text(s)
+          license = root / "LICENSE"
+          if not license.is_file():
+              raise SystemExit("Missing original license")
+          # Ensure the license is included in the platform output.
+          shutil.copyfile(license, root / loader / "src/main/resources/LICENSE")
+          PY
+      - name: Attach CPU sampler and run Java 25 tests
+        run: python3 control/multiversion/experimental/cpu/attach_cpu.py source/common/src/main/java/net/pitan76/memoryusagetitle --release 25 --repo control
+      - name: Check vanilla signatures for six stable Minecraft releases
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, pathlib, re, subprocess, urllib.request
+          versions = ("26.1","26.1.1","26.1.2","26.2","26.3","26.4")
+          manifest = json.load(urllib.request.urlopen("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json", timeout=60))
+          index = {x["id"]: x for x in manifest["versions"] if x["type"] == "release"}
+          work = pathlib.Path("clients")
+          work.mkdir()
+          results = {}
+          for mc in versions:
+              meta = json.load(urllib.request.urlopen(index[mc]["url"], timeout=60))
+              info = meta["downloads"]["client"]
+              jar = work / (mc + ".jar")
+              urllib.request.urlretrieve(info["url"], jar)
+              assert hashlib.sha1(jar.read_bytes()).hexdigest() == info["sha1"]
+              def javap(cls):
+                  return subprocess.check_output(["javap","-p","-classpath",str(jar),cls],text=True)
+              m = javap("net.minecraft.client.Minecraft")
+              w = javap("com.mojang.blaze3d.platform.Window")
+              common = bool(re.search(r"\bjava\.lang\.String createTitle\(\);",m))
+              fabric = common and bool(re.search(r"\bcom\.mojang\.blaze3d\.platform\.Window window;",m)) and bool(re.search(r"\bvoid tick\(\);",m)) and bool(re.search(r"\bvoid setTitle\(java\.lang\.String\);",w))
+              neo = common and bool(re.search(r"\bvoid runTick\(boolean\);",m)) and bool(re.search(r"public\s+void updateTitle\(\);",m))
+              results[mc] = {"fabric": fabric, "neoforge": neo}
+              print(mc, results[mc], flush=True)
+              jar.unlink()
+          assert all(x["fabric"] for x in results.values()), results
+          PY
+      - name: Build candidate (no publication tasks)
+        working-directory: source
+        env:
+          GRADLE_OPTS: -Dorg.gradle.daemon=false
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon ${{ matrix.task }}
+      - name: Validate artifact
+        env:
+          LOADER: ${{ matrix.loader }}
+          MC: ${{ matrix.mc }}
+        run: |
+          python3 - <<'PY'
+          import json, os, shutil, tomllib, zipfile
+          from pathlib import Path
+          loader, mc = os.environ["LOADER"], os.environ["MC"]
+          candidates = list(Path("source",loader,"build","libs").glob("memoryusagetitle-" + loader + "-0.1.4-alpha.jar"))
+          assert len(candidates) == 1, candidates
+          jar = candidates[0]
+          with zipfile.ZipFile(jar) as z:
+              assert z.testzip() is None
+              assert "LICENSE" in z.namelist()
+              assert "net/pitan76/memoryusagetitle/MemoryUsageTitle.class" in z.namelist()
+              assert "memoryusagetitle-common.mixins.json" in z.namelist()
+              if loader == "fabric":
+                  meta = json.loads(z.read("fabric.mod.json"))
+                  assert meta["id"] == "memoryusagetitle" and meta["version"] == "0.1.4-alpha"
+                  assert meta["depends"]["minecraft"] == ["="+v for v in ["26.1","26.1.1","26.1.2","26.2","26.3","26.4"]]
+                  assert meta["environment"] == "client"
+              else:
+                  meta = tomllib.loads(z.read("META-INF/mods.toml").decode())
+                  assert any(m["modId"] == "memoryusagetitle" and m["version"] == "0.1.4-alpha" for m in meta["mods"])
+                  assert any(d["modId"] == "minecraft" and d["versionRange"] == f"[{mc}]" for d in meta["dependencies"]["memoryusagetitle"])
+          out = Path("candidates")
+          out.mkdir()
+          shutil.copyfile(jar, out / "memory-usage-title-fabric-26.x-0.1.4-alpha.jar")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cpu-fabric-26x-unpublished
+          path: candidates/*.jar
+          if-no-files-found: error
+          retention-days: 30
+
+  bundle:
+    needs: [fabric116, fabric117, fabric118, fabric119, fabric120, fabric121, fabric26]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cpu-fabric-*-unpublished
+          path: builds
+      - name: Validate and prepare release bundles
+        run: python3 multiversion/experimental/cpu/release_cpu.py fabric --inputs builds --output candidate
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fabric-014-cpu-release-bundles
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 30
+  publish:
+    needs: bundle
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: memory-usage-title-curseforge
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: fabric-014-cpu-release-bundles
+          path: candidate
+      - name: Submit only the verified CPU Alpha bundles
+        env:
+          CURSEFORGE_API_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN }}
+        run: python3 multiversion/experimental/cpu/release_cpu.py fabric --publish candidate
