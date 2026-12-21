@@ -1,0 +1,56 @@
+name: Promote NeoForge 0.1.4 CPU Alphas to Release
+on:
+  push:
+    branches: [neoforge-multiversion]
+    paths: ['.github/workflows/promote-neoforge-014-release.yml']
+permissions:
+  contents: read
+concurrency:
+  group: memory-usage-title-curseforge
+  cancel-in-progress: false
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Update only the six previously uploaded NeoForge CPU files
+        env:
+          CURSEFORGE_API_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          token = os.environ.get("CURSEFORGE_API_TOKEN")
+          if not token:
+              raise SystemExit("Missing CurseForge token")
+          files = {
+              "NeoForge 1.21.1 standalone":10266509,
+              "NeoForge 1.20.2":10299049,
+              "NeoForge 1.20.4":10299050,
+              "NeoForge 1.20.5+1.20.6":10299051,
+              "NeoForge 1.21.x":10299052,
+              "NeoForge 26.x":10299053,
+          }
+          assert len(files)==len(set(files.values()))==6
+          failures=[]
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as summary:
+              summary.write("| Build | File ID | Result |\n|---|---:|---|\n")
+              for label,file_id in files.items():
+                  metadata={"fileID":file_id,"releaseType":"release"}
+                  response=subprocess.run(
+                      ["curl","--silent","--show-error","--fail","--max-time","25",
+                       "--header","X-Api-Token: "+token,
+                       "--form-string","metadata="+json.dumps(metadata),
+                       "https://minecraft.curseforge.com/api/projects/973764/update-file"],
+                      capture_output=True,text=True)
+                  try:
+                      ok=response.returncode==0 and json.loads(response.stdout).get("id")==file_id
+                  except (ValueError,AttributeError):
+                      ok=False
+                  status="Updated to Release" if ok else "Not confirmed; check Author Console"
+                  print(f"{label} {file_id}: {status}",flush=True)
+                  summary.write(f"| {label} | {file_id} | {status} |\n")
+                  if not ok:
+                      failures.append(label)
+              if failures:
+                  raise SystemExit("Unconfirmed updates: "+", ".join(failures))
+          PY
