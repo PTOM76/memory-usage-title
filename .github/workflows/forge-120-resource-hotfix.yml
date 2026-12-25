@@ -1,0 +1,145 @@
+name: Forge 1.20.x ResourcePackInfo hotfix
+on:
+  push:
+    branches: [forge-fabric-clusters]
+    paths: ['.github/workflows/forge-120-resource-hotfix.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: memory-usage-title-curseforge
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48316572981
+          name: forge-120x-srg-consolidated-unpublished
+          path: original/ram
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50801317802
+          name: forge-014-cpu-release-bundles
+          path: original/cpu
+      - name: Patch only the two affected Forge 1.20 bundles
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,pathlib,re,struct,tomllib,zipfile
+          root=pathlib.Path("original")
+          out=pathlib.Path("candidate")
+          out.mkdir()
+          pack=pathlib.Path("multiversion/experimental/forge-120-resource-fix/pack.mcmeta").read_bytes()
+          assert json.loads(pack)=={"pack":{"description":"Memory Usage Title resources","pack_format":15,"supported_formats":{"min_inclusive":15,"max_inclusive":26}}}
+          targets=["1.20","1.20.1","1.20.2","1.20.3","1.20.4"]
+          prefix="memory-usage-title-forge-1.20-1.20.4-"
+          variants=[
+              ("ram","0.1.3-alpha","0.1.3.1","db29c955b8c4607f34cf2477d0665ec36e4fdc2a03aa1b5dee940a32b646c603"),
+              ("cpu","0.1.4-alpha","0.1.4.1-alpha","387d96d6e5c107e4b4f66866dcce4a681809bf0ffd5a82b41d9172db10dae3ee"),
+          ]
+          for variant,old,new,digest in variants:
+              source=root/variant/(prefix+old+".jar")
+              assert hashlib.sha256(source.read_bytes()).hexdigest()==digest
+              target=out/(prefix+new+".jar")
+              with zipfile.ZipFile(source) as src,zipfile.ZipFile(target,"w",compression=zipfile.ZIP_DEFLATED) as dst:
+                  names=set(src.namelist())
+                  assert len(names)==len(src.namelist()) and src.testzip() is None
+                  assert "pack.mcmeta" not in names
+                  assert not any(re.match(r"META-INF/[^/]+\.(SF|RSA|DSA|EC)$",n,re.I) for n in names)
+                  assert {"LICENSE","memoryusagetitle.refmap.json","memoryusagetitle-common.mixins.json","META-INF/mods.toml","META-INF/MANIFEST.MF"} <= names
+                  for item in src.infolist():
+                      data=src.read(item)
+                      if item.filename=="META-INF/mods.toml":
+                          before=tomllib.loads(data.decode())
+                          key=f'version="{old}"'.encode()
+                          assert data.count(key)==1
+                          data=data.replace(key,f'version="{new}"'.encode())
+                          before["mods"][0]["version"]=new
+                          assert tomllib.loads(data.decode())==before
+                      elif item.filename=="META-INF/MANIFEST.MF":
+                          key=f"Implementation-Version: {old}".encode()
+                          assert data.count(key)==1
+                          data=data.replace(key,f"Implementation-Version: {new}".encode())
+                      dst.writestr(item,data)
+                  dst.writestr("pack.mcmeta",pack)
+              with zipfile.ZipFile(source) as src,zipfile.ZipFile(target) as dst:
+                  assert dst.testzip() is None and set(dst.namelist())==set(src.namelist())|{"pack.mcmeta"}
+                  changed={n for n in src.namelist() if src.read(n)!=dst.read(n)}
+                  assert changed=={"META-INF/mods.toml","META-INF/MANIFEST.MF"},changed
+                  assert json.loads(dst.read("pack.mcmeta"))==json.loads(pack)
+                  m=tomllib.loads(dst.read("META-INF/mods.toml").decode())
+                  assert m["mods"][0]["modId"]=="memoryusagetitle" and m["mods"][0]["version"]==new
+                  assert any(d["modId"]=="minecraft" and d["versionRange"]==",".join(f"[{v}]" for v in targets) for d in m["dependencies"]["memoryusagetitle"])
+                  classes=[n for n in dst.namelist() if n.endswith(".class")]
+                  assert classes and all(struct.unpack(">H",dst.read(n)[6:8])[0]==61 for n in classes)
+                  assert (any(n.endswith("/ClientCpuUsage.class") for n in classes))==(variant=="cpu")
+              print("Validated metadata-only hotfix:",target.name,flush=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forge-120-resource-hotfix-validated
+          path: candidate/*.jar
+          if-no-files-found: error
+  publish:
+    needs: package
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: forge-120-resource-hotfix-validated
+          path: candidate
+      - name: Submit RAM-only Release and CPU Alpha packaging fixes
+        env:
+          CURSEFORGE_API_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json,os,pathlib,subprocess,tomllib,urllib.request,zipfile
+          token=os.environ.get("CURSEFORGE_API_TOKEN")
+          if not token:
+              raise SystemExit("Missing CurseForge token")
+          base="https://minecraft.curseforge.com"
+          headers={"X-Api-Token":token,"User-Agent":"MemoryUsageTitle-CI"}
+          with urllib.request.urlopen(urllib.request.Request(base+"/api/game/versions",headers=headers),timeout=60) as r:
+              versions=json.load(r)
+          def tag(name,cats):
+              ids={x["id"] for x in versions if x["name"].casefold()==name.casefold() and x.get("gameVersionTypeID") in cats}
+              assert len(ids)==1,(name,ids)
+              return ids.pop()
+          loader_cats={x["gameVersionTypeID"] for x in versions if x["id"]==10150 and x["name"].casefold()=="neoforge"}
+          assert len(loader_cats)==1
+          assert any(x["id"]==9638 and x["name"].casefold()=="client" for x in versions)
+          targets=["1.20","1.20.1","1.20.2","1.20.3","1.20.4"]
+          tags=[tag(v,{75125}) for v in targets]+[tag("Forge",loader_cats),9638]
+          assert len(tags)==len(set(tags))
+          prepared=[]
+          for version,channel,label in [("0.1.3.1","release","0.1.3.1 RAM-only ResourcePackInfo Fix"),("0.1.4.1-alpha","alpha","0.1.4.1 CPU Alpha ResourcePackInfo Fix")]:
+              jar=pathlib.Path("candidate")/f"memory-usage-title-forge-1.20-1.20.4-{version}.jar"
+              with zipfile.ZipFile(jar) as z:
+                  assert z.testzip() is None
+                  assert json.loads(z.read("pack.mcmeta"))["pack"]["pack_format"]==15
+                  assert tomllib.loads(z.read("META-INF/mods.toml").decode())["mods"][0]["version"]==version
+              metadata={
+                  "displayName":f"Memory Usage Title - Forge 1.20-1.20.4 - {label}",
+                  "gameVersions":tags,"releaseType":channel,"isMarkedForManualRelease":False,"changelogType":"markdown",
+                  "changelog":"Packaging hotfix for GitHub issue #2 (invalid ResourcePackInfo on Forge 1.20.1).\n\n- Adds the missing root pack.mcmeta resource metadata with support for the existing Minecraft 1.20 through 1.20.4 targets.\n- Monitoring code, Mixin configuration, mappings, and dependencies are unchanged.\n- Validated the JAR contents and verified that all compiled classes are byte-for-byte identical to the previous build.\n- In-game confirmation of the warning fix is pending. Please report any remaining problems with logs and the exact Forge version.\n\nOriginal developer: Pitan. Additional maintainer: DraconiaLegends."
+              }
+              prepared.append((jar,metadata))
+          assert len(prepared)==2 and os.environ.get("GITHUB_RUN_ATTEMPT")=="1"
+          for jar,metadata in prepared:
+              result=subprocess.run(["curl","--silent","--show-error","--fail","--max-time","180","--header","X-Api-Token: "+token,"--form-string","metadata="+json.dumps(metadata),"--form",f"file=@{jar}",base+"/api/projects/973764/upload-file"],capture_output=True,text=True)
+              if result.returncode:
+                  raise SystemExit(f"{jar.name}: upload failed or response uncertain. Inspect Author Console before retrying.")
+              fid=json.loads(result.stdout)["id"]
+              assert isinstance(fid,int) and fid>0
+              print(f"Uploaded {jar.name}; CurseForge file ID {fid}",flush=True)
+              with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
+                  out.write(f"- {jar.name}: CurseForge file ID {fid}\n")
+          PY
