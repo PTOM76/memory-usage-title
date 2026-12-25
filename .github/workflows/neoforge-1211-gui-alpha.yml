@@ -1,0 +1,130 @@
+name: Build and publish NeoForge 1.21.1 GUI Alpha
+on:
+  push:
+    branches: [neoforge-multiversion]
+    paths: ['.github/workflows/neoforge-1211-gui-alpha.yml']
+permissions:
+  contents: read
+concurrency:
+  group: memory-usage-title-curseforge
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.2.1'
+      - name: Generate isolated 1.21.1 GUI experiment
+        run: |
+          python3 multiversion/generate.py --target 1.21.1 --output build-target
+          python3 - <<'PY'
+          import pathlib, shutil
+          p=pathlib.Path("build-target")
+          pkg=p/"src/main/java/net/pitan76/memoryusagetitle"
+          shutil.copyfile("multiversion/experimental/cpu-1211/ClientCpuUsage.java",pkg/"ClientCpuUsage.java")
+          gui=pathlib.Path("multiversion/experimental/gui-1211")
+          shutil.copyfile(gui/"ClientTitleSettings.java",pkg/"ClientTitleSettings.java")
+          (pkg/"client").mkdir(exist_ok=True)
+          for name in ("ClientGuiEntrypoint.java","TitleSettingsScreen.java"):
+              shutil.copyfile(gui/name,pkg/"client"/name)
+          mixin=pkg/"mixin/MinecraftClientMixin.java"
+          s=mixin.read_text()
+          old='ci.setReturnValue(ci.getReturnValue() + " | " + MemoryUsageTitle.getUsageString());'
+          assert s.count(old)==1
+          mixin.write_text(s.replace(old,'ci.setReturnValue(net.pitan76.memoryusagetitle.ClientTitleSettings.append(ci.getReturnValue()));'))
+          gradle=p/"build.gradle"
+          s=gradle.read_text()
+          assert s.count("0.1.2-early-fix")==1
+          gradle.write_text(s.replace("0.1.2-early-fix","0.1.5-alpha"))
+          meta=p/"src/main/resources/META-INF/neoforge.mods.toml"
+          s=meta.read_text()
+          assert s.count("0.1.2-early-fix")==1
+          meta.write_text(s.replace("0.1.2-early-fix","0.1.5-alpha").replace("Displays JVM heap usage and its maximum in the Minecraft title bar.","Displays configurable local Minecraft JVM RAM and CPU usage in the window title."))
+          PY
+      - name: Test heap, CPU and persistent display selections
+        run: |
+          mkdir -p unit-tests
+          javac -d unit-tests \
+            build-target/src/main/java/net/pitan76/memoryusagetitle/MemoryUsageTitle.java \
+            build-target/src/main/java/net/pitan76/memoryusagetitle/ClientCpuUsage.java \
+            multiversion/tests/HeapDisplayTest.java \
+            multiversion/experimental/cpu-1211/ClientCpuUsageTest.java \
+            build-target/src/main/java/net/pitan76/memoryusagetitle/ClientTitleSettings.java \
+            multiversion/experimental/gui-1211/ClientTitleSettingsTest.java
+          java -cp unit-tests HeapDisplayTest
+          java -cp unit-tests net.pitan76.memoryusagetitle.ClientCpuUsageTest
+          java -cp unit-tests net.pitan76.memoryusagetitle.ClientTitleSettingsTest
+      - name: Compile against real NeoForge 21.1.268
+        run: gradle -p build-target --no-daemon build
+      - name: Validate single GUI Alpha archive
+        run: |
+          python3 - <<'PY'
+          import pathlib, json, struct, tomllib, zipfile
+          jar=pathlib.Path("build-target/build/libs/memory-usage-title-neoforge-1.21.1-0.1.5-alpha.jar")
+          with zipfile.ZipFile(jar) as z:
+              assert z.testzip() is None
+              names=set(z.namelist())
+              base="net/pitan76/memoryusagetitle/"
+              assert {"LICENSE","memoryusagetitle-common.mixins.json","META-INF/neoforge.mods.toml",base+"MemoryUsageTitle.class",base+"ClientCpuUsage.class",base+"mixin/MinecraftClientMixin.class",base+"neoforge/MemoryUsageTitleNeoForge.class"} <= names
+              assert not {"fabric.mod.json","META-INF/mods.toml"} & names
+              assert all(struct.unpack(">H",z.read(n)[6:8])[0]==65 for n in names if n.endswith(".class"))
+              assert {base+"ClientTitleSettings.class",base+"ClientTitleSettings$Preferences.class",base+"client/ClientGuiEntrypoint.class",base+"client/TitleSettingsScreen.class"} <= names
+              assert b"ClientTitleSettings" in z.read(base+"mixin/MinecraftClientMixin.class")
+              assert b"ClientCpuUsage" in z.read(base+"ClientTitleSettings.class")
+              assert b"Coming soon" in z.read(base+"client/TitleSettingsScreen.class")
+              assert b"IConfigScreenFactory" in z.read(base+"client/ClientGuiEntrypoint.class")
+              assert b"getProcessCpuLoad" in z.read(base+"ClientCpuUsage.class")
+              assert b"MemoryUsageTitle" in z.read(base+"ClientTitleSettings.class")
+              config=json.loads(z.read("memoryusagetitle-common.mixins.json"))
+              assert config["client"]==["MinecraftClientMixin"] and config["compatibilityLevel"]=="JAVA_21"
+              m=tomllib.loads(z.read("META-INF/neoforge.mods.toml").decode())
+              assert m["mods"][0]["modId"]=="memoryusagetitle" and m["mods"][0]["version"]=="0.1.5-alpha"
+              deps={d["modId"]:d["versionRange"] for d in m["dependencies"]["memoryusagetitle"]}
+              assert deps["minecraft"]=="[1.21.1]" and deps["neoforge"]=="[21.1.268,)"
+          print("Validated GUI alpha JAR; in-game testing remains pending")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: memory-usage-title-neoforge-1.21.1-0.1.5-alpha
+          path: build-target/build/libs/memory-usage-title-neoforge-1.21.1-0.1.5-alpha.jar
+          if-no-files-found: error
+          retention-days: 30
+  publish:
+    needs: build
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: memory-usage-title-neoforge-1.21.1-0.1.5-alpha
+          path: release-artifacts/memory-usage-title-neoforge-1.21.1-0.1.5-alpha
+      - name: Prepare single Alpha request (local runner only)
+        run: |
+          python3 - <<'PY'
+          import json, pathlib
+          request={
+              "dry_run":False,
+              "mod_version":"0.1.5-alpha",
+              "release_type":"alpha",
+              "targets":["1.21.1"],
+              "changelog":"Experimental client GUI — NeoForge 1.21.1 0.1.5 Alpha.\n\n- Open Mods > Memory Usage Title > Config.\n- Independently enable or disable your own Minecraft JVM RAM and CPU display. Both remain enabled by default.\n- Save preferences locally per installation; no networking or server configuration.\n- Server RAM, server CPU, receive server statistics, server settings and advanced controls are visible but disabled and marked Coming soon.\n- No new commands, keybinds or external dependencies. Existing RAM and CPU monitoring is unchanged.\n- In-game testing remains pending. Please report any issues with logs and the exact loader version.\n\nOriginal developer: Pitan. Additional maintainer: DraconiaLegends."
+          }
+          pathlib.Path("multiversion/curseforge-release.json").write_text(json.dumps(request))
+          PY
+      - name: Submit only the validated 1.21.1 Alpha to CurseForge
+        env:
+          CURSEFORGE_API_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN }}
+        run: python3 multiversion/upload_curseforge.py
