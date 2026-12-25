@@ -12,7 +12,7 @@ import net.pitan76.memoryusagetitle.MemoryUsageTitle;
 public final class ClientGuiEntrypoint {
     public ClientGuiEntrypoint(ModContainer container) {
         ClientTitleSettings.load(FMLPaths.CONFIGDIR.get().resolve("memoryusagetitle-client.properties"));
-        container.registerExtensionPoint(IConfigScreenFactory.class,
-                () -> (mod, parent) -> new TitleSettingsScreen(parent));
+        IConfigScreenFactory factory = (mod, parent) -> new TitleSettingsScreen(parent);
+        container.registerExtensionPoint(IConfigScreenFactory.class, factory);
     }
 }

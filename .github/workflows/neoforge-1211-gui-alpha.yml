@@ -63,7 +63,7 @@ jobs:
           java -cp unit-tests HeapDisplayTest
           java -cp unit-tests net.pitan76.memoryusagetitle.ClientCpuUsageTest
           java -cp unit-tests net.pitan76.memoryusagetitle.ClientTitleSettingsTest
-      - name: Compile against real NeoForge 21.1.268
+      - name: Compile against real NeoForge 21.1.268 with explicit config screen factory
         run: gradle -p build-target --no-daemon build
       - name: Validate single GUI Alpha archive
         run: |
