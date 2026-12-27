@@ -1,0 +1,103 @@
+name: NeoForge 0.1.5 GUI Alpha - generation bundles
+on:
+  push:
+    branches: [neoforge-multiversion]
+    paths:
+      - '.github/workflows/neoforge-gui-bundles.yml'
+      - 'multiversion/experimental/gui_bundles.py'
+permissions:
+  contents: read
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.targets.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: targets
+        run: echo "matrix=$(python3 multiversion/experimental/gui_bundles.py --matrix)" >> "$GITHUB_OUTPUT"
+  build:
+    needs: matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.matrix.outputs.targets) }}
+    name: GUI Alpha - Minecraft ${{ matrix.mc }} (Java ${{ matrix.java }})
+    env:
+      MC: ${{ matrix.mc }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ matrix.gradle }}
+      - name: Generate exact-version GUI and test saved local display settings
+        run: python3 multiversion/experimental/gui_bundles.py --target "$MC" --output build-target
+      - name: Run existing RAM and CPU tests
+        run: |
+          mkdir -p unit-tests
+          javac -d unit-tests \
+            build-target/src/main/java/net/pitan76/memoryusagetitle/MemoryUsageTitle.java \
+            build-target/src/main/java/net/pitan76/memoryusagetitle/ClientCpuUsage.java \
+            multiversion/tests/HeapDisplayTest.java \
+            multiversion/experimental/cpu-1211/ClientCpuUsageTest.java
+          java -cp unit-tests HeapDisplayTest
+          java -cp unit-tests net.pitan76.memoryusagetitle.ClientCpuUsageTest
+      - name: Build exact-version candidate
+        run: gradle -p build-target --no-daemon build
+      - name: Validate archive and target metadata
+        run: python3 multiversion/experimental/gui_bundles.py --target "$MC" --verify "build-target/build/libs/memory-usage-title-neoforge-$MC-0.1.5-alpha.jar"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: neo-gui-${{ matrix.mc }}-unpublished
+          path: build-target/build/libs/memory-usage-title-neoforge-${{ matrix.mc }}-0.1.5-alpha.jar
+          if-no-files-found: error
+          retention-days: 30
+  bundle:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: neo-gui-*-unpublished
+          path: builds
+      - name: Compare and consolidate compatible JARs by generation
+        run: python3 multiversion/experimental/gui_bundles.py --bundle builds --output candidate
+      - uses: actions/upload-artifact@v4
+        with:
+          name: neo-gui-generation-bundles-unpublished
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 30
+  publish:
+    needs: bundle
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: memory-usage-title-curseforge
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: neo-gui-generation-bundles-unpublished
+          path: candidate
+      - name: Submit only the verified GUI Alpha bundles
+        env:
+          CURSEFORGE_API_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN }}
+        run: python3 multiversion/experimental/publish_gui_neo.py candidate
