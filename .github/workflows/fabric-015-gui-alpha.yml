@@ -1,0 +1,101 @@
+name: Build and publish Fabric 0.1.5 GUI Alpha bundles
+on:
+  push:
+    branches: [forge-fabric-clusters]
+    paths: ['.github/workflows/fabric-015-gui-alpha.yml']
+permissions:
+  contents: read
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.targets.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: targets
+        run: echo "matrix=$(python3 multiversion/experimental/gui-port/generate_fabric_gui.py --matrix)" >> "$GITHUB_OUTPUT"
+  build:
+    needs: matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix: ${{ fromJSON(needs.matrix.outputs.targets) }}
+    name: Fabric GUI Alpha ${{ matrix.mc }} (Java ${{ matrix.java }})
+    env:
+      MC: ${{ matrix.mc }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.runner }}
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ matrix.gradle }}
+      - name: Generate exact-version GUI and verify saved preferences
+        run: python3 multiversion/experimental/gui-port/generate_fabric_gui.py --target "$MC" --output build-target
+      - name: Build exact-version Fabric GUI
+        run: gradle -p build-target --no-daemon clean build
+      - name: Validate exact-version JAR
+        run: |
+          python3 - <<'PY'
+          import os,sys,pathlib
+          sys.path.insert(0,"multiversion/experimental/gui-port")
+          import release_gui as r
+          import generate_fabric_gui as g
+          mc=os.environ["MC"]
+          java=next(x["java"] for x in g.plan() if x["mc"]==mc)
+          r.verify_fabric(pathlib.Path("build-target/build/libs")/r.filename("fabric",mc),[mc],java)
+          print("Validated Fabric GUI Alpha",mc)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gui-fabric-${{ matrix.mc }}-unpublished
+          path: build-target/build/libs/memory-usage-title-fabric-${{ matrix.mc }}-0.1.5-alpha.jar
+          if-no-files-found: error
+          retention-days: 30
+  bundle:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: gui-fabric-*-unpublished
+          path: builds
+      - name: Compare and consolidate compatible Fabric GUI builds
+        run: python3 multiversion/experimental/gui-port/release_gui.py fabric --inputs builds --output candidate
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fabric-015-gui-release-bundles
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 30
+  publish:
+    needs: bundle
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: memory-usage-title-curseforge
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: fabric-015-gui-release-bundles
+          path: candidate
+      - name: Submit only the verified GUI Alpha bundles
+        env:
+          CURSEFORGE_API_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN }}
+        run: python3 multiversion/experimental/gui-port/release_gui.py fabric --publish candidate
