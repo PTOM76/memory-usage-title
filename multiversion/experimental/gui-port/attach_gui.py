@@ -104,6 +104,22 @@ public abstract class TitleOptionsMixin extends Screen {
     if old_screen:
         s=s.replace("addRenderableWidget(","addButton(")
         hook=hook.replace("addRenderableWidget(","addButton(")
+    # Forge 1.16.x official mappings retain the MCP class namespace.
+    # Fabric uses Mojang class names, so leave that port unchanged.
+    if old_screen and (pkg/"forge").is_dir():
+        def legacy_names(source):
+            replacements={
+                "net.minecraft.client.gui.components.Button":"net.minecraft.client.gui.widget.button.Button",
+                "net.minecraft.client.gui.screens.":"net.minecraft.client.gui.screen.",
+                "net.minecraft.network.chat.Component":"net.minecraft.util.text.ITextComponent",
+                "net.minecraft.network.chat.TextComponent":"net.minecraft.util.text.StringTextComponent",
+                "com.mojang.blaze3d.vertex.PoseStack":"com.mojang.blaze3d.matrix.MatrixStack",
+                "Button.OnPress":"Button.IPressable",
+            }
+            for before,after in replacements.items():
+                source=source.replace(before,after)
+            return re.sub(r"\bComponent\b","ITextComponent",source)
+        s,hook=legacy_names(s),legacy_names(hook)
     (client/"TitleSettingsScreen.java").write_text(s)
     mixin=pkg/"mixin/MinecraftClientMixin.java"
     old=mixin.read_text()
