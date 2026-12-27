@@ -114,11 +114,28 @@ def build(loader,root,dest):
         assert set(paths)=={filename(loader,v) for v in all_targets},paths.keys()
         def target_java(v,base):
             return 21 if v in ("1.20.5","1.20.6") else base
-        def fabric_identity(z):
+        def fabric_identity(z, targets):
             meta=json.loads(z.read("fabric.mod.json"))
+            assert meta["depends"]["minecraft"]==["="+v for v in targets]
             meta["depends"]["minecraft"]="<range>"
-            hashes=[(n,hashlib.sha256(z.read(n)).hexdigest()) for n in sorted(z.namelist()) if not n.endswith("/") and n!="fabric.mod.json"]
-            return json.dumps([meta,hashes],sort_keys=True)
+            config_path="memoryusagetitle-common.mixins.json"
+            config=json.loads(z.read(config_path))
+            refmap=config.get("refmap")
+            reference=None
+            if refmap is not None:
+                assert refmap in {"memory-usage-title-fabric-"+v+"-refmap.json" for v in targets},refmap
+                reference=json.loads(z.read(refmap))
+                config["refmap"]="<verified refmap filename>"
+            manifest_path="META-INF/MANIFEST.MF"
+            mf=z.read(manifest_path).decode("utf-8")
+            # Ignore only the exact build-target marker; all other manifest attributes remain significant.
+            pattern=r"^Fabric-Minecraft-Version: ([^\r\n]+)\r?\n"
+            versions=re.findall(pattern,mf,re.M)
+            assert len(versions)==1 and versions[0] in targets,versions
+            mf=re.sub(pattern,"",mf,flags=re.M)
+            hashes=[(n,hashlib.sha256(z.read(n)).hexdigest()) for n in sorted(z.namelist())
+                    if not n.endswith("/") and n not in {"fabric.mod.json",config_path,manifest_path,refmap}]
+            return json.dumps([meta,config,reference,mf,hashes],sort_keys=True)
         for label,(targets,base) in FABRIC.items():
             groups={}
             for mc in targets:
@@ -126,7 +143,7 @@ def build(loader,root,dest):
                 jar=paths[filename(loader,mc)]
                 verify_fabric(jar,[mc],java)
                 with zipfile.ZipFile(jar) as z:
-                    groups.setdefault((java,fabric_identity(z)),[]).append(mc)
+                    groups.setdefault((java,fabric_identity(z,[mc])),[]).append(mc)
             for (java,ident),group in groups.items():
                 out=dest/filename(loader,label if group==targets else "+".join(group))
                 with zipfile.ZipFile(paths[filename(loader,group[0])]) as src,zipfile.ZipFile(out,"w",compression=zipfile.ZIP_DEFLATED) as dst:
@@ -139,7 +156,7 @@ def build(loader,root,dest):
                         dst.writestr(item,data)
                 verify_fabric(out,group,java)
                 with zipfile.ZipFile(out) as z:
-                    assert fabric_identity(z)==ident
+                    assert fabric_identity(z,group)==ident
                 manifest.append(entry(out,group,java))
     else:
         all_targets=[v for _,versions in FORGE.values() for v in versions]
@@ -172,6 +189,8 @@ def build(loader,root,dest):
     targets=[v for e in manifest for v in e["targets"]]
     expected=[v for vs,_ in FABRIC.values() for v in vs] if loader=="fabric" else [v for _,vs in FORGE.values() for v in vs]
     assert len(targets)==len(set(targets)) and set(targets)==set(expected)
+    if loader=="fabric":
+        assert len(manifest)<len(expected),"No Fabric consolidation achieved; refusing publication"
     (dest/"release-manifest.json").write_text(json.dumps(manifest,indent=2)+"\n")
     for e in manifest:
         print("Validated",e["file"],e["targets"],flush=True)
@@ -184,6 +203,8 @@ def publish(loader,root):
     expected={v for vs,_ in FABRIC.values() for v in vs} if loader=="fabric" else {v for _,vs in FORGE.values() for v in vs}
     covered=[v for e in manifest for v in e["targets"]]
     assert set(covered)==expected and len(covered)==len(set(covered))
+    if loader=="fabric":
+        assert len(manifest)<len(expected),"Unconsolidated Fabric batch; refusing publication"
     for e in manifest:
         jar=root/e["file"]
         assert hashlib.sha256(jar.read_bytes()).hexdigest()==e["sha256"]
@@ -226,6 +247,9 @@ def publish(loader,root):
         jar=root/e["file"]
         label=jar.name.removeprefix(f"memory-usage-title-{loader}-").removesuffix(f"-{VERSION}.jar")
         targets=e["targets"]
+        if loader=="fabric" and os.environ.get("FABRIC_REBUNDLE_EXISTING_264")=="1" and targets==["26.4"]:
+            print("Keeping already uploaded standalone Fabric 26.4: CurseForge file ID 10651901",flush=True)
+            continue
         tags=[mc_tag(v) for v in targets]+[loader_id,9638]
         assert len(tags)==len(set(tags))
         evidence=("Compiled and remapped against the designated Forge versions; merged only matching code, mappings, and resources. Forge dependency ranges are bounded by the compiled Forge major versions." if loader=="forge" else "Compiled against every declared Fabric target; bundled only identical compiled code and resource metadata.")
@@ -237,6 +261,8 @@ def publish(loader,root):
         }
         prepared.append((jar,metadata))
         print("Preflight passed:",jar.name,tags,flush=True)
+    if loader=="fabric" and os.environ.get("FABRIC_REBUNDLE_EXISTING_264")=="1":
+        assert len(prepared)==12,"Unexpected replacement bundle count"
     assert os.environ.get("GITHUB_RUN_ATTEMPT")=="1","Live upload retries disabled"
     for jar,meta in prepared:
         result=subprocess.run(["curl","--silent","--show-error","--fail","--max-time","180","--header","X-Api-Token: "+token,"--form-string","metadata="+json.dumps(meta),"--form",f"file=@{jar}",base+"/api/projects/973764/upload-file"],capture_output=True,text=True)

@@ -1,0 +1,107 @@
+name: Consolidate published Fabric GUI Alpha into verified generation bundles
+on:
+  push:
+    branches: [forge-fabric-clusters]
+    paths: ['.github/workflows/fabric-015-gui-rebundle.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: memory-usage-title-curseforge
+  cancel-in-progress: false
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52121345333
+          name: fabric-015-gui-release-bundles
+          path: originals
+      - name: Verify the exact 41 previously audited standalone JARs
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,pathlib
+          root=pathlib.Path("originals")
+          data=(root/"release-manifest.json").read_bytes()
+          assert hashlib.sha256(data).hexdigest()=="9f9180b2459b751dceeec3fc2c254629186c8ae3cf8eab00ff4d2d8ff91bcad3"
+          entries=json.loads(data)
+          assert len(entries)==41 and all(len(e["targets"])==1 for e in entries)
+          assert {e["file"] for e in entries}=={p.name for p in root.glob("*.jar")}
+          for e in entries:
+              assert hashlib.sha256((root/e["file"]).read_bytes()).hexdigest()==e["sha256"]
+          PY
+      - name: Rebundle exact artifacts while retaining all code and actual Mixin mappings
+        run: python3 multiversion/experimental/gui-port/release_gui.py fabric --inputs originals --output candidate
+      - name: Enforce the audited 13 compatibility groups and exact replacement coverage
+        run: |
+          python3 - <<'PY'
+          import json,pathlib,zipfile,hashlib
+          old={e["targets"][0]:e for e in json.loads(pathlib.Path("originals/release-manifest.json").read_text())}
+          manifest=json.loads(pathlib.Path("candidate/release-manifest.json").read_text())
+          expected=[
+              ["1.16"]+[f"1.16.{i}" for i in range(1,6)],
+              ["1.17","1.17.1"],
+              ["1.18","1.18.1","1.18.2"],
+              ["1.19","1.19.1","1.19.2"],
+              ["1.19.3","1.19.4"],
+              ["1.20","1.20.1"],
+              ["1.20.2","1.20.3","1.20.4"],
+              ["1.20.5","1.20.6"],
+              ["1.21"]+[f"1.21.{i}" for i in range(1,6)],
+              [f"1.21.{i}" for i in range(6,12)],
+              ["26.1","26.1.1","26.1.2"],
+              ["26.2","26.3"],
+              ["26.4"],
+          ]
+          assert sorted(e["targets"] for e in manifest)==sorted(expected)
+          assert sum(len(e["targets"]) for e in manifest)==41
+          for e in manifest:
+              targets=e["targets"]
+              candidate=pathlib.Path("candidate")/e["file"]
+              assert hashlib.sha256(candidate.read_bytes()).hexdigest()==e["sha256"]
+              with zipfile.ZipFile(candidate) as dst:
+                  meta=json.loads(dst.read("fabric.mod.json"))
+                  assert meta["depends"]["minecraft"]==["="+v for v in targets]
+                  classes={n:dst.read(n) for n in dst.namelist() if n.endswith(".class")}
+                  cfg=json.loads(dst.read("memoryusagetitle-common.mixins.json"))
+                  ref=cfg.get("refmap")
+                  for mc in targets:
+                      with zipfile.ZipFile(pathlib.Path("originals")/old[mc]["file"]) as src:
+                          assert classes=={n:src.read(n) for n in src.namelist() if n.endswith(".class")}
+                          src_cfg=json.loads(src.read("memoryusagetitle-common.mixins.json"))
+                          src_ref=src_cfg.get("refmap")
+                          assert (ref is None)==(src_ref is None)
+                          if ref:
+                              assert json.loads(dst.read(ref))==json.loads(src.read(src_ref))
+              print("Verified",e["file"],targets,flush=True)
+          print("41 targets -> 13 groups; 12 new bundles; existing 26.4 retained.",flush=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fabric-015-gui-rebundled-validated
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 30
+  publish:
+    needs: bundle
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: fabric-015-gui-rebundled-validated
+          path: candidate
+      - name: Upload the twelve verified replacement Alpha bundles
+        env:
+          CURSEFORGE_API_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN }}
+          FABRIC_REBUNDLE_EXISTING_264: '1'
+        run: python3 multiversion/experimental/gui-port/release_gui.py fabric --publish candidate
