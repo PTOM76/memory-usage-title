@@ -1,0 +1,102 @@
+name: Issue 3 - all loader CPU hotfix packaging and publication
+on:
+  push:
+    branches: ['fix/issue-3-forge-fabric-cpu']
+    paths: ['.github/workflows/issue-3-hotfix-all.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: memory-usage-title-curseforge
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49244983058
+          name: 'neo-cpu-generation-bundles-unpublished'
+          path: originals/neoforge-cpu
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50801217122
+          name: 'fabric-014-cpu-release-bundles'
+          path: originals/fabric-cpu
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50801317802
+          name: 'forge-014-cpu-release-bundles'
+          path: originals/forge-cpu
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51788275134
+          name: 'forge-120-resource-hotfix-validated'
+          path: originals/forge-resource
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51791901338
+          name: 'memory-usage-title-neoforge-1.21.1-0.1.5-alpha'
+          path: originals/neo-gui-original
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52120938365
+          name: 'neo-gui-generation-bundles-unpublished'
+          path: originals/neoforge-gui
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52134005643
+          name: 'fabric-015-gui-rebundled-validated'
+          path: originals/fabric-gui
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52121148003
+          pattern: 'gui-forge-*-unpublished'
+          path: originals/forge-gui/original
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52121822073
+          pattern: 'gui-forge-fixed-srg-*-unpublished'
+          path: originals/forge-gui/retry
+      - name: Compile replacement sampler and validate all hotfix archives
+        run: python3 multiversion/experimental/issue3/package_hotfix.py build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: issue-3-all-loaders-hotfix-validated
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 30
+  publish:
+    needs: package
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: issue-3-all-loaders-hotfix-validated
+          path: candidate
+      - name: Submit verified stable and GUI hotfixes to CurseForge
+        env:
+          CURSEFORGE_API_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN }}
+        run: python3 multiversion/experimental/issue3/package_hotfix.py publish
