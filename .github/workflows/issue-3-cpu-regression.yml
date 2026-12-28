@@ -1,0 +1,34 @@
+name: Issue 3 - CPU sampling regression tests (no publication)
+on:
+  push:
+    branches: ['fix/issue-3-neoforge-cpu']
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        java: ['8', '16', '17', '21', '25']
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+      - name: Verify identical CPU and GUI sampler sources
+        shell: bash
+        run: cmp multiversion/experimental/cpu-1211/ClientCpuUsage.java multiversion/experimental/gui-port/ClientCpuUsage.java
+      - name: Compile and run regression tests
+        shell: bash
+        run: |
+          mkdir -p test-classes
+          javac -source 8 -target 8 -d test-classes multiversion/experimental/cpu-1211/ClientCpuUsage.java multiversion/experimental/cpu-1211/ClientCpuUsageTest.java
+          java -cp test-classes net.pitan76.memoryusagetitle.ClientCpuUsageTest
+          javap -p -c -classpath test-classes net.pitan76.memoryusagetitle.ClientCpuUsage > cpu-bytecode.txt
+          grep -q getProcessCpuTime cpu-bytecode.txt
+          if grep -q getProcessCpuLoad cpu-bytecode.txt; then exit 1; fi

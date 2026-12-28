@@ -62,7 +62,8 @@ def verify(z, targets, neo_range):
     assert all(struct.unpack(">H", z.read(n)[6:8])[0] == java+44 for n in names if n.endswith(".class"))
     mixin = z.read(PACKAGE+"mixin/MinecraftClientMixin.class")
     assert b"ClientCpuUsage" in mixin and b"MemoryUsageTitle" in mixin
-    assert b"getProcessCpuLoad" in z.read(PACKAGE+"ClientCpuUsage.class")
+    assert b"getProcessCpuTime" in z.read(PACKAGE+"ClientCpuUsage.class")
+    assert b"getProcessCpuLoad" not in z.read(PACKAGE+"ClientCpuUsage.class")
     cfg = json.loads(z.read("memoryusagetitle-common.mixins.json"))
     assert cfg["client"] == ["MinecraftClientMixin"] and cfg["compatibilityLevel"] == "JAVA_"+str(min(java,21))
     path,m = metadata(z)

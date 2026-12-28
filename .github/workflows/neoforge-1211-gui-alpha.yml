@@ -82,7 +82,8 @@ jobs:
               assert b"ClientCpuUsage" in z.read(base+"ClientTitleSettings.class")
               assert b"Coming soon" in z.read(base+"client/TitleSettingsScreen.class")
               assert b"IConfigScreenFactory" in z.read(base+"client/ClientGuiEntrypoint.class")
-              assert b"getProcessCpuLoad" in z.read(base+"ClientCpuUsage.class")
+              assert b"getProcessCpuTime" in z.read(base+"ClientCpuUsage.class")
+              assert b"getProcessCpuLoad" not in z.read(base+"ClientCpuUsage.class")
               assert b"MemoryUsageTitle" in z.read(base+"ClientTitleSettings.class")
               config=json.loads(z.read("memoryusagetitle-common.mixins.json"))
               assert config["client"]==["MinecraftClientMixin"] and config["compatibilityLevel"]=="JAVA_21"

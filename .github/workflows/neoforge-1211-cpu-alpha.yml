@@ -70,7 +70,8 @@ jobs:
               assert not {"fabric.mod.json","META-INF/mods.toml"} & names
               assert all(struct.unpack(">H",z.read(n)[6:8])[0]==65 for n in names if n.endswith(".class"))
               assert b"ClientCpuUsage" in z.read(base+"mixin/MinecraftClientMixin.class")
-              assert b"getProcessCpuLoad" in z.read(base+"ClientCpuUsage.class")
+              assert b"getProcessCpuTime" in z.read(base+"ClientCpuUsage.class")
+              assert b"getProcessCpuLoad" not in z.read(base+"ClientCpuUsage.class")
               assert b"MemoryUsageTitle" in z.read(base+"mixin/MinecraftClientMixin.class")
               config=json.loads(z.read("memoryusagetitle-common.mixins.json"))
               assert config["client"]==["MinecraftClientMixin"] and config["compatibilityLevel"]=="JAVA_21"
