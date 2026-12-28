@@ -50,7 +50,8 @@ def common(z,java):
         data=z.read(n)
         assert data[:4]==b"\xca\xfe\xba\xbe" and struct.unpack(">H",data[6:8])[0]==java+44,(n,java)
     assert b"ClientCpuUsage" in z.read(PKG+"MemoryUsageTitle.class")
-    assert b"getProcessCpuLoad" in z.read(PKG+"ClientCpuUsage.class")
+    assert b"getProcessCpuTime" in z.read(PKG+"ClientCpuUsage.class")
+    assert b"getProcessCpuLoad" not in z.read(PKG+"ClientCpuUsage.class")
     cfg=json.loads(z.read("memoryusagetitle-common.mixins.json"))
     assert cfg.get("client") and cfg.get("required",False)
     return names

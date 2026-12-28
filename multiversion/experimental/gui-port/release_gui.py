@@ -52,7 +52,8 @@ def common(z,java):
     assert b"ClientCpuUsage" in z.read(PKG+"ClientTitleSettings.class")
     assert b"ClientTitleSettings" in z.read(PKG+"mixin/MinecraftClientMixin.class")
     assert b"Coming soon" in z.read(PKG+"client/TitleSettingsScreen.class")
-    assert b"getProcessCpuLoad" in z.read(PKG+"ClientCpuUsage.class")
+    assert b"getProcessCpuTime" in z.read(PKG+"ClientCpuUsage.class")
+    assert b"getProcessCpuLoad" not in z.read(PKG+"ClientCpuUsage.class")
     cfg=json.loads(z.read("memoryusagetitle-common.mixins.json"))
     assert cfg.get("client")==["MinecraftClientMixin","TitleOptionsMixin"] and cfg.get("required",False)
     return names
