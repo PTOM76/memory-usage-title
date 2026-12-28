@@ -2,6 +2,7 @@
 """Issue #3: replace only the loader-independent CPU classes in validated artifacts."""
 import hashlib, json, os, re, subprocess, sys, tomllib, urllib.request, zipfile
 from pathlib import Path
+from copy import copy
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"gui-port"))
 import release_gui as layout
 
@@ -111,12 +112,17 @@ def patch(src,loader,targets,java,version,classes,label=None,forge_range=None):
             if key in raw:
                 assert raw.count(key)==1
                 changes[mf]=raw.replace(key,f"Implementation-Version: {version}".encode())
+        offsets = {i.filename:i.header_offset for i in z.infolist()}
         with zipfile.ZipFile(out,"w",compression=zipfile.ZIP_DEFLATED) as dst:
             for info in z.infolist():
                 if info.filename!=CPU+".class":
-                    dst.writestr(info,changes.get(info.filename,z.read(info)))
+                    # ZipFile.writestr mutates ZipInfo, including its source header offset.
+                    data = changes[info.filename] if info.filename in changes else z.read(info)
+                    dst.writestr(copy(info), data)
             for n,data in classes[java].items():
                 dst.writestr(n,data)
+        assert offsets == {i.filename:i.header_offset for i in z.infolist()}, "Source ZIP offsets mutated"
+        assert z.testzip() is None, "Source archive became unreadable"
         with zipfile.ZipFile(out) as dst:
             _,after,actual_version,actual_targets=inspect(dst,loader)
             assert after==m and actual_version==version and actual_targets==targets

@@ -75,7 +75,7 @@ jobs:
           run-id: 52121822073
           pattern: 'gui-forge-fixed-srg-*-unpublished'
           path: originals/forge-gui/retry
-      - name: Compile replacement sampler and validate all hotfix archives
+      - name: Compile replacement sampler and validate copied ZIP headers and all hotfix archives
         run: python3 multiversion/experimental/issue3/package_hotfix.py build
       - uses: actions/upload-artifact@v4
         with:
